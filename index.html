@@ -184,7 +184,7 @@
             #ledgerCollapsible > .p-5.pt-0.border-t { padding: 8px 12px; }
             .mt-4.flex.flex-wrap.gap-4.items-center { gap: 6px; margin-top: 6px; }
             #ledgerSelect { padding: 6px 8px; width: 100%; font-size: 0.8rem; }
-            #addLedgerBtn, #editLedgerBtn, #backupLedgerBtn, #restoreLedgerBtn {
+            #addLedgerBtn, #editLedgerBtn, #copyLedgerBtn, #backupLedgerBtn, #restoreLedgerBtn {
                 padding: 6px 10px; font-size: 0.75rem;
             }
             #ledgerInfo { padding: 8px; margin-top: 8px; }
@@ -287,6 +287,7 @@
                         <select id="ledgerSelect" class="border rounded-lg px-4 py-2.5 w-64"><option value="">請選擇帳冊</option></select>
                         <button id="addLedgerBtn" class="bg-blue-600 text-white px-4 py-2.5 rounded-lg"><i class="fas fa-plus"></i> 新增</button>
                         <button id="editLedgerBtn" class="bg-white border px-4 py-2.5 rounded-lg"><i class="fas fa-sliders-h"></i> 設定</button>
+                        <button id="copyLedgerBtn" class="bg-white border px-4 py-2.5 rounded-lg hidden"><i class="fas fa-copy"></i> 複製</button>
                         <button id="backupLedgerBtn" class="bg-blue-500 text-white px-4 py-2.5 rounded-lg hidden"><i class="fas fa-download"></i> 備份</button>
                         <button id="restoreLedgerBtn" class="bg-green-500 text-white px-4 py-2.5 rounded-lg hidden"><i class="fas fa-upload"></i> 還原</button>
                         <div id="adminControls" class="hidden flex gap-2">
@@ -438,6 +439,31 @@
         </div>
     </div>
     
+    <div id="copyLedgerModal" class="modal">
+        <div class="modal-content">
+            <div class="flex justify-between items-center mb-4">
+                <h3 class="text-xl font-bold">複製帳冊</h3>
+                <button class="close-modal-x text-slate-400 hover:text-slate-600"><i class="fas fa-times text-xl"></i></button>
+            </div>
+            <form id="copyLedgerForm">
+                <p class="text-sm text-slate-500 mb-3">來源帳冊：<span id="copySourceName" class="font-bold text-slate-700"></span></p>
+                <label class="block text-sm font-medium text-slate-600 mb-1">新帳冊名稱</label>
+                <input type="text" id="copyLedgerName" placeholder="新帳冊名稱" required class="w-full border rounded p-2 mb-4">
+                <label class="block text-sm font-medium text-slate-600 mb-2">複製項目</label>
+                <div class="flex flex-col gap-2 mb-3">
+                    <label class="flex items-center gap-2"><input type="checkbox" id="copyCategoriesChk" checked> 科目（主要科目與次要科目）</label>
+                    <label class="flex items-center gap-2"><input type="checkbox" id="copyMembersChk" checked> 成員</label>
+                    <label class="flex items-center gap-2"><input type="checkbox" id="copyLocationsChk" checked> 地點（城市與區域）</label>
+                </div>
+                <p class="text-xs text-slate-400 mb-4">支出記錄不會複製，新帳冊從空白開始。未勾選科目時使用預設科目；未勾選成員時只保留你自己；未勾選地點時地點清空，之後可在設定中新增。</p>
+                <div class="flex justify-end gap-2 mt-4">
+                    <button type="button" id="copyLedgerCancelBtn" class="bg-white border px-4 py-2 rounded">取消</button>
+                    <button type="submit" class="bg-blue-600 text-white px-4 py-2 rounded">建立複本</button>
+                </div>
+            </form>
+        </div>
+    </div>
+    
     <div id="expenseModal" class="modal" data-backdrop="static">
         <div class="modal-content animate-fade-in">
             <div class="flex justify-between items-center mb-4">
@@ -489,7 +515,7 @@
 
     <script>
         // ==================== 核心功能 ====================
-        const CURRENT_VERSION = 'v20261229.003';
+        const CURRENT_VERSION = 'v20261229.009';
         const APP_ADMIN_EMAIL = 'jumper.hsu@gmail.com';
         const firebaseConfig = {
             apiKey: "AIzaSyBpnGdgoel-wn9jyoHjkQJKJ7c7qRbbSvk",
@@ -699,9 +725,15 @@
                 return false;
             });
         }
+        // ★ 管理者判斷：只有 jumper.hsu@gmail.com 是管理者
+        function isAdminUser(user) {
+            user = user || currentUser;
+            if (!user || !user.email) return false;
+            return identifiersMatch(user.email, APP_ADMIN_EMAIL);
+        }
         function canUserAccessLedger(ledger, user) {
             if (!ledger || !user) return false;
-            if (user.email === APP_ADMIN_EMAIL) return true;
+            if (isAdminUser(user)) return true;
             return isUserMemberOfLedger(ledger, user);
         }
 
@@ -716,7 +748,7 @@
             // 優先還原該使用者上次手動選擇的帳冊，不跳回預設第一本
             const savedId = getSavedLedgerIdForUser();
             const saved = accessible.find(l => sameLedgerId(l.id, savedId));
-            if (saved && (!saved.locked || user.email === APP_ADMIN_EMAIL)) return saved.id;
+            if (saved && (!saved.locked || isAdminUser(user))) return saved.id;
             const firstUnlocked = accessible.find(l => !l.locked);
             return firstUnlocked ? firstUnlocked.id : null;
         }
@@ -1083,19 +1115,50 @@
             }
         }
         
+        // Firebase 會把陣列存成物件、空陣列/空物件直接丟掉，讀回來要還原成陣列
+        function toArray(v) {
+            if (Array.isArray(v)) return v;
+            if (v && typeof v === 'object') return Object.keys(v).sort((a,b)=>Number(a)-Number(b)).map(k => v[k]);
+            return [];
+        }
+        function normalizeLedgers(ledgers) {
+            return toArray(ledgers).map(l => {
+                if (!l || typeof l !== 'object') return l;
+                l.members = toArray(l.members);
+                if (!l.categories) l.categories = { main: [], sub: {} };
+                l.categories.main = toArray(l.categories.main);
+                if (!l.categories.sub || typeof l.categories.sub !== 'object') l.categories.sub = {};
+                Object.keys(l.categories.sub).forEach(k => { l.categories.sub[k] = toArray(l.categories.sub[k]); });
+                if (!l.locations) l.locations = { cities: [], districts: {} };
+                l.locations.cities = toArray(l.locations.cities);
+                if (!l.locations.districts || typeof l.locations.districts !== 'object') l.locations.districts = {};
+                Object.keys(l.locations.districts).forEach(k => { l.locations.districts[k] = toArray(l.locations.districts[k]); });
+                return l;
+            });
+        }
+        function normalizeExpenses(expenses) {
+            return toArray(expenses).map(e => {
+                if (e && typeof e === 'object') e.splitters = toArray(e.splitters);
+                return e;
+            });
+        }
+        let lastLocalSaveAt = 0;
         // ★ 修改：只同步共用資料，並記錄每位使用者的選擇
         function saveData() {
             localStorage.setItem('travelAccountingApp', JSON.stringify(appData));
-
-            // 把「目前帳冊」記錄到當前使用者自己的本機紀錄
             if (currentUser) setSavedLedgerIdForUser(appData.currentLedgerId || null);
-
             if(isFirebaseConnected) {
-                // 只同步共用資料，不上傳 currentLedgerId，避免影響其他使用者
-                db.ref('travel_data').update({
+                lastLocalSaveAt = Date.now();
+                // 去掉 undefined，避免 Firebase 整筆寫入被拒；寫入失敗要顯示，不可靜默
+                const payload = JSON.parse(JSON.stringify({
                     ledgers: appData.ledgers,
-                    expenses: appData.expenses || []
-                }).catch(e => console.error(e));
+                    expenses: appData.expenses || [],
+                    updatedAt: lastLocalSaveAt
+                }));
+                db.ref('travel_data').update(payload).catch(e => {
+                    console.error(e);
+                    showToast('❌ 雲端寫入失敗，資料僅存在本機：' + (e && e.message ? e.message : e));
+                });
             }
         }
         
@@ -1120,8 +1183,10 @@
             db.ref('travel_data').on('value', (snap) => {
                 if (snap.val()) {
                     const remote = snap.val();
-                    const remoteLedgers = Array.isArray(remote.ledgers) ? remote.ledgers : [];
-                    const remoteExpenses = Array.isArray(remote.expenses) ? remote.expenses : [];
+                    // 比本機剛寫入還舊的雲端回音不要覆蓋本機（避免新增的區域被舊資料洗掉）
+                    if (remote.updatedAt && lastLocalSaveAt && remote.updatedAt < lastLocalSaveAt) return;
+                    const remoteLedgers = normalizeLedgers(remote.ledgers);
+                    const remoteExpenses = normalizeExpenses(remote.expenses);
 
                     const localShared = JSON.stringify({ ledgers: appData.ledgers, expenses: appData.expenses || [] });
                     const remoteShared = JSON.stringify({ ledgers: remoteLedgers, expenses: remoteExpenses });
@@ -1184,7 +1249,7 @@
                 inputName.value = currentUser.name;
                 inputEmail.value = currentUser.email;
                 title.innerText = '編輯個人資料';
-                if (currentUser.email === APP_ADMIN_EMAIL) adminBadge.classList.remove('hidden');
+                if (isAdminUser()) adminBadge.classList.remove('hidden');
                 else adminBadge.classList.add('hidden');
             } else {
                 currentInfoDiv.classList.add('hidden');
@@ -1223,14 +1288,15 @@
             updateAdminControls();
         }
         function updateAdminControls() {
-            const isAdmin = currentUser && currentUser.email === APP_ADMIN_EMAIL;
+            const isAdmin = isAdminUser();
             document.getElementById('adminControls').classList.toggle('hidden', !isAdmin);
+            document.getElementById('copyLedgerBtn').classList.toggle('hidden', !isAdmin);
         }
         
         function canEditCurrentLedger() {
             const ledger = getCurrentLedger();
             if (!ledger) return false;
-            const isAdmin = currentUser && currentUser.email === APP_ADMIN_EMAIL;
+            const isAdmin = isAdminUser();
             if (isAdmin) return true;
             if (ledger.locked) return false;
             const isMember = (ledger.members || []).some(m => {
@@ -1366,9 +1432,35 @@
                 btn.addEventListener('click', helperClickHandler);
             });
         }
+        // 目前選定的使用城市名稱（手動指定優先，自動偵測時用偵測到且帳冊有的城市）
+        function getSelectedVoiceCityName() {
+            const ledger = getCurrentLedger();
+            if (!ledger) return '';
+            const cities = ledger.locations?.cities || [];
+            const sel = document.getElementById('voiceCitySelect');
+            if (sel && sel.value && sel.value !== '__auto__') {
+                const c = cities.find(x => String(x.id) === String(sel.value));
+                if (c) return c.name;
+            }
+            const manualId = getManualCityId(ledger.id);
+            if (manualId) {
+                const c = cities.find(x => String(x.id) === String(manualId));
+                if (c) return c.name;
+            }
+            if (cachedDetectedCity) {
+                const c = findLedgerCityByName(ledger, cachedDetectedCity);
+                if (c) return c.name;
+            }
+            return '';
+        }
         function helperClickHandler(e) {
-            const cmd = this.getAttribute('data-cmd');
+            let cmd = this.getAttribute('data-cmd');
             if (!cmd) return;
+            // 增加區域：預先填入目前選定的城市，使用者可直接補區域名稱，也可改成其他城市
+            if (cmd.trim() === '增加區域') {
+                const cityName = getSelectedVoiceCityName();
+                if (cityName) cmd = `增加區域 ${cityName}`;
+            }
             const textarea = document.getElementById('voiceCommandText');
             if (textarea) {
                 textarea.value = cmd;
@@ -1499,7 +1591,7 @@
         function openLedgerModal(ledgerId = null) {
             if (ledgerId) {
                 const ledger = appData.ledgers.find(l => l.id === ledgerId);
-                if (ledger && ledger.locked && (!currentUser || currentUser.email !== APP_ADMIN_EMAIL)) {
+                if (ledger && ledger.locked && (!isAdminUser())) {
                     showToast('此帳冊已鎖定，無法修改設定');
                     return;
                 }
@@ -1690,6 +1782,83 @@ function addMainCat() { let val = document.getElementById('newMainCatInput')?.va
             showToast('帳冊已儲存');
         }
 
+        // ★ 複製帳冊：可改名，勾選複製科目／成員／地點，支出記錄不複製
+        function openCopyLedgerModal() {
+            if (!isAdminUser()) return showToast('僅管理員可複製帳冊');
+            const source = findLedgerById(appData.currentLedgerId);
+            if (!source) return showToast('請先選擇帳冊');
+            if (!canUserAccessLedger(source, currentUser)) return showToast('您沒有此帳冊的權限');
+            document.getElementById('copySourceName').innerText = source.name || '';
+            document.getElementById('copyLedgerName').value = (source.name || '帳冊') + ' 複本';
+            document.getElementById('copyCategoriesChk').checked = true;
+            document.getElementById('copyMembersChk').checked = true;
+            document.getElementById('copyLocationsChk').checked = true;
+            document.getElementById('copyLedgerModal').style.display = 'block';
+        }
+        function closeCopyLedgerModal() {
+            document.getElementById('copyLedgerModal').style.display = 'none';
+        }
+        function handleCopyLedgerSubmit(e) {
+            if (!isAdminUser()) { e.preventDefault(); return showToast('僅管理員可複製帳冊'); }
+            e.preventDefault();
+            const source = findLedgerById(appData.currentLedgerId);
+            if (!source) return showToast('請先選擇帳冊');
+            const name = document.getElementById('copyLedgerName').value.trim();
+            if (!name) return showToast('請填寫新帳冊名稱');
+            if (appData.ledgers.some(l => (l.name || '') === name)) return showToast('已有相同名稱的帳冊，請換一個名稱');
+            const now = Date.now();
+            let seq = 0;
+            const newId = () => `${now}_copy_${++seq}`;
+            const deepCopy = (v, fallback) => v ? JSON.parse(JSON.stringify(v)) : fallback;
+
+            let categories;
+            if (document.getElementById('copyCategoriesChk').checked) {
+                const main = deepCopy(source.categories?.main, []);
+                const sub = deepCopy(source.categories?.sub, {});
+                const remappedSub = {};
+                main.forEach(cat => {
+                    const oldId = cat.id;
+                    cat.id = newId();
+                    remappedSub[cat.id] = (sub[oldId] || []).map(s => ({ ...s, id: newId() }));
+                });
+                categories = { main, sub: remappedSub };
+            } else {
+                const main = ['交通','飲食','景點','活動','購物','其他'].map(n => ({ id: newId(), name: n }));
+                const sub = {};
+                main.forEach(cat => { sub[cat.id] = []; });
+                categories = { main, sub };
+            }
+
+            let locations;
+            if (document.getElementById('copyLocationsChk').checked) {
+                const cities = deepCopy(source.locations?.cities, []);
+                const districts = deepCopy(source.locations?.districts, {});
+                const remappedDistricts = {};
+                cities.forEach(city => {
+                    const oldId = city.id;
+                    city.id = newId();
+                    remappedDistricts[city.id] = (districts[oldId] || []).map(d => ({ ...d, id: newId() }));
+                });
+                locations = { cities, districts: remappedDistricts };
+            } else {
+                locations = { cities: [], districts: {} };
+            }
+
+            const members = document.getElementById('copyMembersChk').checked
+                ? deepCopy(source.members, [])
+                : (currentUser ? [{ name: currentUser.name, email: currentUser.email }] : []);
+
+            const newLedger = { id: now.toString(), name, categories, locations, members, locked: false };
+            appData.ledgers.push(newLedger);
+            appData.currentLedgerId = newLedger.id;
+            if (currentUser) setSavedLedgerIdForUser(newLedger.id);
+            ledgerPanelExpanded = false;
+            saveData();
+            updateUI();
+            closeCopyLedgerModal();
+            showToast(`✅ 已複製帳冊「${name}」`);
+        }
+
         function openExpenseModal(expenseId = null) {
             const ledger = appData.ledgers.find(l => l.id === appData.currentLedgerId);
             if (!ledger) return showToast('請先選擇帳冊');
@@ -1701,7 +1870,7 @@ function addMainCat() { let val = document.getElementById('newMainCatInput')?.va
                 if (m.phone && identifiersMatch(m.phone, currentUser.email)) return true;
                 return false;
             });
-            const isAdmin = currentUser?.email === APP_ADMIN_EMAIL;
+            const isAdmin = isAdminUser();
             if (!isMember && !isAdmin) return showToast('您不是此帳冊的成員，無法新增支出');
             
             const isLocked = ledger.locked && !isAdmin;
@@ -2003,7 +2172,7 @@ function addMainCat() { let val = document.getElementById('newMainCatInput')?.va
         function handleExpenseSubmit(e) {
             e.preventDefault();
             const ledger = appData.ledgers.find(l => l.id === appData.currentLedgerId);
-            const isAdmin = currentUser?.email === APP_ADMIN_EMAIL;
+            const isAdmin = isAdminUser();
             if (ledger.locked && !isAdmin) return showToast('帳冊已鎖定，無法變更');
             const catVal = document.getElementById('expenseCategory').value;
             const locVal = document.getElementById('expenseLocation').value;
@@ -2137,7 +2306,7 @@ function addMainCat() { let val = document.getElementById('newMainCatInput')?.va
         }
         function deleteExpense(id) {
             const ledger = appData.ledgers.find(l=>l.id===appData.currentLedgerId);
-            if(ledger.locked && currentUser?.email!==APP_ADMIN_EMAIL) return showToast('帳冊已鎖定，無法刪除');
+            if(ledger.locked && !isAdminUser()) return showToast('帳冊已鎖定，無法刪除');
             if(confirm('確定刪除此筆記錄?')){ appData.expenses = appData.expenses.filter(e=>e.id!==id); saveData(); renderExpenseList(); updateLedgerInfoPanel(); showToast('已刪除'); }
         }
         
@@ -2190,7 +2359,7 @@ function addMainCat() { let val = document.getElementById('newMainCatInput')?.va
             
             const currentLedger = findLedgerById(appData.currentLedgerId);
             const canEdit = canEditCurrentLedger();
-            const isAdmin = currentUser && currentUser.email === APP_ADMIN_EMAIL;
+            const isAdmin = isAdminUser();
 
             const backupBtn = document.getElementById('backupLedgerBtn');
             const restoreBtn = document.getElementById('restoreLedgerBtn');
@@ -2221,7 +2390,7 @@ function addMainCat() { let val = document.getElementById('newMainCatInput')?.va
                 if (!canEdit) {
                     addExpenseBtn.classList.add('hidden');
                     voiceInputBtn.classList.add('hidden');
-                    if (currentLedger && currentLedger.locked && currentUser?.email !== APP_ADMIN_EMAIL) {
+                    if (currentLedger && currentLedger.locked && !isAdminUser()) {
                         editLedgerBtn.classList.add('hidden');
                     } else {
                         editLedgerBtn.classList.remove('hidden');
@@ -2261,7 +2430,7 @@ function addMainCat() { let val = document.getElementById('newMainCatInput')?.va
         function canModifyLedger() {
             const ledger = getCurrentLedger();
             if(!ledger) { alert('❌ 請先選擇帳冊'); return false; }
-            const isAdmin = currentUser?.email === APP_ADMIN_EMAIL;
+            const isAdmin = isAdminUser();
             if(ledger.locked && !isAdmin) { alert('🔒 帳冊已鎖定，無法修改'); return false; }
             const isMember = (ledger.members || []).some(m => {
                 if (!currentUser) return false;
@@ -2287,14 +2456,14 @@ function addMainCat() { let val = document.getElementById('newMainCatInput')?.va
         function parseCityAndDistrict(inputStr, ledger) {
             if (!inputStr) return null; inputStr = inputStr.trim(); const spaceParts = inputStr.split(/\s+/); if (spaceParts.length >= 2) { const cityCandidate = spaceParts[0]; const cityId = findCityIdByName(cityCandidate, ledger); if (cityId) { const districtCandidate = spaceParts[1]; const districts = ledger.locations?.districts?.[cityId] || []; if (districts.some(d => d.name === districtCandidate)) { const remainder = spaceParts.slice(2).join(' '); return { city: cityCandidate, district: districtCandidate, remainder }; } } } const cities = ledger.locations?.cities || []; const sortedCities = [...cities].sort((a,b) => b.name.length - a.name.length); for (let city of sortedCities) { if (inputStr.startsWith(city.name)) { const afterCity = inputStr.substring(city.name.length); if (afterCity === "") return { city: city.name, district: null, remainder: "" }; const districts = ledger.locations?.districts?.[city.id] || []; for (let district of districts) { if (afterCity.startsWith(district.name)) { const remainder = afterCity.substring(district.name.length); return { city: city.name, district: district.name, remainder }; } } return { city: city.name, district: null, remainder: afterCity }; } } return null;
         }
-        function addCityByVoice(cityName) { if(!canModifyLedger()) return false; const ledger = getCurrentLedger(); if((ledger.locations?.cities || []).some(c => c.name === cityName)) { alert(`⚠️ 城市「${cityName}」已存在`); return false; } const newId = Date.now().toString(); if(!ledger.locations) ledger.locations = { cities: [], districts: {} }; ledger.locations.cities.push({ id: newId, name: cityName }); if(!ledger.locations.districts) ledger.locations.districts = {}; ledger.locations.districts[newId] = []; saveData(); updateUI(); alert(`✅ 已新增城市「${cityName}」`); return true; }
-        function addRegionByVoice(rawInput) { if(!canModifyLedger()) return false; const ledger = getCurrentLedger(); if (!ledger.locations) ledger.locations = { cities: [], districts: {} }; let cityName = null, districtName = null; const trimmed = rawInput.trim(); const parts = trimmed.split(/\s+/); if (parts.length >= 2 && findCityIdByName(parts[0], ledger)) { cityName = parts[0]; districtName = parts.slice(1).join(''); } if (!cityName) { const cities = ledger.locations.cities || []; const sortedCities = [...cities].sort((a,b) => b.name.length - a.name.length); for (let city of sortedCities) { if (trimmed.startsWith(city.name)) { cityName = city.name; districtName = trimmed.slice(city.name.length); break; } } } if (!cityName || !districtName) { alert(`❌ 無法從「${rawInput}」解析城市與區域`); return false; } const cityId = findCityIdByName(cityName, ledger); if (!cityId) { alert(`❌ 城市「${cityName}」不存在，請先「增加城市 ${cityName}」`); return false; } if (!ledger.locations.districts[cityId]) ledger.locations.districts[cityId] = []; if (ledger.locations.districts[cityId].some(d => d.name === districtName)) { alert(`⚠️ 區域「${districtName}」已在城市「${cityName}」中`); return false; } ledger.locations.districts[cityId].push({ id: Date.now().toString(), name: districtName }); saveData(); updateUI(); alert(`✅ 已新增區域「${cityName} / ${districtName}」`); return true; }
-        function addMainCatByVoice(mainName) { if(!canModifyLedger()) return false; const ledger = getCurrentLedger(); if((ledger.categories?.main || []).some(m => m.name === mainName)) { alert(`⚠️ 主科目「${mainName}」已存在`); return false; } const newId = Date.now().toString(); if(!ledger.categories) ledger.categories = { main: [], sub: {} }; ledger.categories.main.push({ id: newId, name: mainName }); if(!ledger.categories.sub) ledger.categories.sub = {}; ledger.categories.sub[newId] = []; saveData(); updateUI(); alert(`✅ 已新增主科目「${mainName}」`); return true; }
-        function addSubCatByVoice(rawInput) { if(!canModifyLedger()) return false; const ledger = getCurrentLedger(); let mainName, subName; const parts = rawInput.split(/\s+/); if (parts.length >= 2) { mainName = parts[0]; subName = parts.slice(1).join(''); } else { const mains = ledger.categories?.main || []; const sortedMains = [...mains].sort((a,b)=>b.name.length - a.name.length); for(let m of sortedMains) { if(rawInput.startsWith(m.name)) { mainName = m.name; subName = rawInput.substring(m.name.length); break; } } if(!mainName) { alert(`❌ 無法解析主科目`); return false; } } if(!mainName || !subName) { alert(`❌ 格式錯誤，請輸入「增加次要科目主科目次要科目」`); return false; } const mainId = findMainCatIdByName(mainName, ledger); if(!mainId) { alert(`❌ 主科目「${mainName}」不存在`); return false; } const subs = ledger.categories.sub?.[mainId] || []; if(subs.some(s => s.name === subName)) { alert(`⚠️ 次要科目「${subName}」已存在`); return false; } if(!ledger.categories.sub) ledger.categories.sub = {}; if(!ledger.categories.sub[mainId]) ledger.categories.sub[mainId] = []; ledger.categories.sub[mainId].push({ id: Date.now().toString(), name: subName }); saveData(); updateUI(); alert(`✅ 已新增次要科目「${mainName} -> ${subName}」`); return true; }
+        function addCityByVoice(cityName) { if(!canModifyLedger()) return false; const ledger = getCurrentLedger(); if((ledger.locations?.cities || []).some(c => c.name === cityName)) { alert(`⚠️ 城市「${cityName}」已存在`); return false; } const newId = Date.now().toString(); if(!ledger.locations) ledger.locations = { cities: [], districts: {} }; if(!ledger.locations.cities) ledger.locations.cities = []; ledger.locations.cities.push({ id: newId, name: cityName }); if(!ledger.locations.districts) ledger.locations.districts = {}; ledger.locations.districts[newId] = []; saveData(); updateUI(); alert(`✅ 已新增城市「${cityName}」`); return true; }
+        function addRegionByVoice(rawInput) { if(!canModifyLedger()) return false; const ledger = getCurrentLedger(); if (!ledger.locations) ledger.locations = { cities: [], districts: {} }; if (!ledger.locations.districts) ledger.locations.districts = {}; let cityName = null, districtName = null; const trimmed = rawInput.trim(); const parts = trimmed.split(/\s+/); if (parts.length >= 2 && findCityIdByName(parts[0], ledger)) { cityName = parts[0]; districtName = parts.slice(1).join(''); } if (!cityName) { const cities = ledger.locations.cities || []; const sortedCities = [...cities].sort((a,b) => b.name.length - a.name.length); for (let city of sortedCities) { if (trimmed.startsWith(city.name)) { cityName = city.name; districtName = trimmed.slice(city.name.length); break; } } } if (!cityName || !districtName) { alert(`❌ 無法從「${rawInput}」解析城市與區域`); return false; } const cityId = findCityIdByName(cityName, ledger); if (!cityId) { alert(`❌ 城市「${cityName}」不存在，請先「增加城市 ${cityName}」`); return false; } if (!ledger.locations.districts[cityId]) ledger.locations.districts[cityId] = []; if (ledger.locations.districts[cityId].some(d => d.name === districtName)) { alert(`⚠️ 區域「${districtName}」已在城市「${cityName}」中`); return false; } ledger.locations.districts[cityId].push({ id: Date.now().toString(), name: districtName }); saveData(); updateUI(); alert(`✅ 已新增區域「${cityName} / ${districtName}」`); return true; }
+        function addMainCatByVoice(mainName) { if(!canModifyLedger()) return false; const ledger = getCurrentLedger(); if((ledger.categories?.main || []).some(m => m.name === mainName)) { alert(`⚠️ 主科目「${mainName}」已存在`); return false; } const newId = Date.now().toString(); if(!ledger.categories) ledger.categories = { main: [], sub: {} }; if(!ledger.categories.main) ledger.categories.main = []; ledger.categories.main.push({ id: newId, name: mainName }); if(!ledger.categories.sub) ledger.categories.sub = {}; ledger.categories.sub[newId] = []; saveData(); updateUI(); alert(`✅ 已新增主科目「${mainName}」`); return true; }
+        function addSubCatByVoice(rawInput) { if(!canModifyLedger()) return false; const ledger = getCurrentLedger(); let mainName, subName; const parts = rawInput.split(/\s+/); if (parts.length >= 2) { mainName = parts[0]; subName = parts.slice(1).join(''); } else { const mains = ledger.categories?.main || []; const sortedMains = [...mains].sort((a,b)=>b.name.length - a.name.length); for(let m of sortedMains) { if(rawInput.startsWith(m.name)) { mainName = m.name; subName = rawInput.substring(m.name.length); break; } } if(!mainName) { alert(`❌ 無法解析主科目`); return false; } } if(!mainName || !subName) { alert(`❌ 格式錯誤，請輸入「增加次要科目主科目次要科目」`); return false; } const mainId = findMainCatIdByName(mainName, ledger); if(!mainId) { alert(`❌ 主科目「${mainName}」不存在`); return false; } const subs = ledger.categories.sub?.[mainId] || []; if(subs.some(s => s.name === subName)) { alert(`⚠️ 次要科目「${subName}」已存在`); return false; } if(!ledger.categories.sub) ledger.categories.sub = {}; if(!Array.isArray(ledger.categories.sub[mainId])) ledger.categories.sub[mainId] = []; ledger.categories.sub[mainId].push({ id: Date.now().toString(), name: subName }); saveData(); updateUI(); alert(`✅ 已新增次要科目「${mainName} -> ${subName}」`); return true; }
         function openExpenseWithPrefill(prefill) {
             if(!appData.currentLedgerId) { alert('❌ 請先選擇帳冊'); return; }
             const ledger = getCurrentLedger();
-            if(ledger.locked && currentUser?.email !== APP_ADMIN_EMAIL) { alert('🔒 帳冊已鎖定，無法新增'); return; }
+            if(ledger.locked && !isAdminUser()) { alert('🔒 帳冊已鎖定，無法新增'); return; }
             openExpenseModal();
             setTimeout(() => {
                 try {
@@ -2486,8 +2655,7 @@ function addMainCat() { let val = document.getElementById('newMainCatInput')?.va
                 const cmd = textarea.value.trim();
                 if(cmd) {
                     const success = parseAndExecuteVoiceCommand(cmd);
-                    const msg = success ? '✅ 指令執行成功！' : '❌ 指令執行失敗，請檢查格式。';
-                    alert(msg);
+                    if (!success) alert('❌ 指令執行失敗，請檢查格式。');
                     textarea.value = '';
                     closeVoiceModal();
                 } else {
@@ -2503,7 +2671,7 @@ function addMainCat() { let val = document.getElementById('newMainCatInput')?.va
 
         // ---------- 備份功能 ----------
         function backupCurrentLedger() {
-            if (!currentUser || currentUser.email !== APP_ADMIN_EMAIL) {
+            if (!isAdminUser()) {
                 showToast('僅管理員可執行備份');
                 return;
             }
@@ -2533,7 +2701,7 @@ function addMainCat() { let val = document.getElementById('newMainCatInput')?.va
         }
 
         function restoreLedgerFromFile(file) {
-            if (!currentUser || currentUser.email !== APP_ADMIN_EMAIL) {
+            if (!isAdminUser()) {
                 showToast('僅管理員可執行還原');
                 return;
             }
@@ -2587,9 +2755,12 @@ function addMainCat() { let val = document.getElementById('newMainCatInput')?.va
             document.getElementById('expenseForm').onsubmit = handleExpenseSubmit;
             document.getElementById('addLedgerBtn').onclick = () => openLedgerModal();
             document.getElementById('editLedgerBtn').onclick = () => { if(appData.currentLedgerId) openLedgerModal(appData.currentLedgerId); else showToast('請先選擇帳冊'); };
+            document.getElementById('copyLedgerBtn').onclick = () => openCopyLedgerModal();
+            document.getElementById('copyLedgerForm').onsubmit = handleCopyLedgerSubmit;
+            document.getElementById('copyLedgerCancelBtn').onclick = closeCopyLedgerModal;
             document.getElementById('backupLedgerBtn').addEventListener('click', backupCurrentLedger);
             document.getElementById('restoreLedgerBtn').addEventListener('click', function() {
-                if (!currentUser || currentUser.email !== APP_ADMIN_EMAIL) {
+                if (!isAdminUser()) {
                     showToast('僅管理員可執行還原');
                     return;
                 }
