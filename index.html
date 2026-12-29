@@ -96,6 +96,9 @@
             .voice-buttons-desktop { display: flex; }
         }
         .readonly-hide { display: none !important; }
+        /* 金額欄位：$ 符號固定左側，輸入文字預留左邊距（手機版 padding 規則不得覆蓋） */
+        .modal-content #expenseAmount { padding-left: 2rem !important; }
+        .amount-prefix { position: absolute; left: 0.75rem; top: 50%; transform: translateY(-50%); color: #94a3b8; pointer-events: none; line-height: 1; }
         .location-hint {
             background-color: #eff6ff;
             border: 1px solid #bfdbfe;
@@ -458,8 +461,8 @@
                     </div>
                     <input type="text" id="expenseDescription" placeholder="摘要" required class="w-full border rounded p-2 mb-4">
                     <div class="relative mb-4">
-                        <span class="absolute left-3 top-2 text-slate-400">$</span>
-                        <input type="number" id="expenseAmount" step="0.01" placeholder="金額" required class="w-full border rounded pl-8 p-2">
+                        <span class="amount-prefix">$</span>
+                        <input type="number" id="expenseAmount" step="0.01" min="0" inputmode="decimal" placeholder="金額" required class="w-full border rounded pl-8 p-2">
                     </div>
                     <select id="expensePayer" required class="w-full border rounded p-2 mb-4"></select>
                     <div class="mb-4 p-3 bg-slate-50 rounded-lg">
@@ -486,7 +489,7 @@
 
     <script>
         // ==================== 核心功能 ====================
-        const CURRENT_VERSION = 'v20261229.001';
+        const CURRENT_VERSION = 'v20261229.003';
         const APP_ADMIN_EMAIL = 'jumper.hsu@gmail.com';
         const firebaseConfig = {
             apiKey: "AIzaSyBpnGdgoel-wn9jyoHjkQJKJ7c7qRbbSvk",
@@ -1951,11 +1954,13 @@ function addMainCat() { let val = document.getElementById('newMainCatInput')?.va
             
             const getSelectedMainName = () => {
                 const selected = catSelect.options[catSelect.selectedIndex];
-                return selected ? selected.getAttribute('data-main-name') : '';
+                if (!selected || !selected.value) return ''; // 未選科目（placeholder）不產生摘要
+                return selected.getAttribute('data-main-name') || '';
             };
             const getSelectedLocationFull = (selectEl) => {
                 const selected = selectEl.options[selectEl.selectedIndex];
-                return selected ? (selected.getAttribute('data-location-full') || selected.textContent.replace(/^[　↳\s]+/, '')) : '';
+                if (!selected || !selected.value) return ''; // 未選地點（placeholder）不產生摘要
+                return selected.getAttribute('data-location-full') || selected.textContent.replace(/^[　↳\s]+/, '');
             };
             const refreshSummary = () => {
                 const mainName = getSelectedMainName();
@@ -1969,7 +1974,7 @@ function addMainCat() { let val = document.getElementById('newMainCatInput')?.va
                     else descField.value = '';
                 } else {
                     const subName = catSelect.options[catSelect.selectedIndex]?.getAttribute('data-sub-name') || '';
-                    descField.value = locFull + (subName || mainName);
+                    descField.value = locFull + (subName || mainName || '');
                 }
             };
             const updateTransportUI = () => {
