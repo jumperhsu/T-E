@@ -211,10 +211,32 @@
             });
         }
 
+        // 與 index.html 相同的帳號比對：手機只比數字（09 / 8869 互通），Email 比對小寫
+        function normalizeIdentifier(id) {
+            if (!id) return '';
+            id = String(id).trim();
+            const digits = id.replace(/\D/g, '');
+            if (digits.length >= 9 && (digits.startsWith('09') || digits.startsWith('8869'))) {
+                if (digits.startsWith('8869') && digits.length === 12) return '0' + digits.slice(3);
+                return digits;
+            }
+            return id.toLowerCase();
+        }
+        function identifiersMatch(a, b) {
+            if (!a || !b) return false;
+            return normalizeIdentifier(a) === normalizeIdentifier(b);
+        }
+        function sameLedgerId(a, b) { return a != null && b != null && String(a) === String(b); }
+
         function checkPermissionAndRender() {
-            const ledger = appData.ledgers?.find(l => l.id === currentLedgerId);
+            const ledger = appData.ledgers?.find(l => sameLedgerId(l.id, currentLedgerId));
             if(!ledger) { showAuthError(); return; }
-            const isMember = (ledger.members || []).some(m => m.email === currentUser.email) || currentUser.email === APP_ADMIN_EMAIL;
+            // 管理員 Email，或成員以姓名 / Email / 手機號任一方式登入皆可檢視（與 index.html 一致）
+            const isAdmin = identifiersMatch(currentUser.email, APP_ADMIN_EMAIL);
+            const isMember = isAdmin || (ledger.members || []).some(m =>
+                (m.name && currentUser.name && m.name === currentUser.name) ||
+                identifiersMatch(m.email, currentUser.email) ||
+                identifiersMatch(m.phone, currentUser.email));
             if(!isMember) { showAuthError(); return; }
             initFilterOptions(ledger);
             applyFiltersAndRender();
@@ -225,7 +247,7 @@
         function showToast(msg) { const t=document.getElementById('toast'); t.innerText=msg; t.classList.remove('hidden'); setTimeout(()=>t.classList.add('hidden'),2500); }
 
         function initFilterOptions(ledger) {
-            const expenses = (appData.expenses||[]).filter(e=>e.ledgerId===currentLedgerId);
+            const expenses = (appData.expenses||[]).filter(e=>sameLedgerId(e.ledgerId, currentLedgerId));
             const payers = [...new Set(expenses.map(e=>e.payer))];
             const splitters = [...new Set(expenses.flatMap(e=>e.splitters))];
             ['queryPayer','chartPayerFilter'].forEach(id => { const sel=document.getElementById(id); sel.innerHTML='<option value="">所有金主</option>'; payers.forEach(p=>sel.add(new Option(p,p))); });
@@ -235,7 +257,7 @@
         function applyFiltersAndRender() {
             const pFilter = document.getElementById('queryPayer').value;
             const sFilter = document.getElementById('querySplitter').value;
-            let expenses = (appData.expenses||[]).filter(e=>e.ledgerId===currentLedgerId);
+            let expenses = (appData.expenses||[]).filter(e=>sameLedgerId(e.ledgerId, currentLedgerId));
             if(pFilter) expenses = expenses.filter(e=>e.payer===pFilter);
             if(sFilter) expenses = expenses.filter(e=>e.splitters.includes(sFilter));
             renderStatistics(expenses, sFilter);
@@ -286,7 +308,7 @@
         }
 
         function renderSettlement() {
-            const expenses = (appData.expenses||[]).filter(e=>e.ledgerId===currentLedgerId && !e.isTreat);
+            const expenses = (appData.expenses||[]).filter(e=>sameLedgerId(e.ledgerId, currentLedgerId) && !e.isTreat);
             const unsettledMap = {};
             expenses.forEach(exp => {
                 if(!exp.splitterSettled) return;
@@ -395,7 +417,7 @@
         function updateChartsWithFilter() {
             const chartPayer = document.getElementById('chartPayerFilter').value;
             const chartSplitter = document.getElementById('chartSplitterFilter').value;
-            let expenses = (appData.expenses||[]).filter(e=>e.ledgerId===currentLedgerId);
+            let expenses = (appData.expenses||[]).filter(e=>sameLedgerId(e.ledgerId, currentLedgerId));
             if(chartPayer) expenses = expenses.filter(e=>e.payer===chartPayer);
             if(chartSplitter) expenses = expenses.filter(e=>e.splitters.includes(chartSplitter));
             if(expenses.length===0) return;

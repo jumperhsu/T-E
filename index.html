@@ -486,7 +486,7 @@
 
     <script>
         // ==================== 核心功能 ====================
-        const CURRENT_VERSION = 'v20261120.002';
+        const CURRENT_VERSION = 'v20261229.001';
         const APP_ADMIN_EMAIL = 'jumper.hsu@gmail.com';
         const firebaseConfig = {
             apiKey: "AIzaSyBpnGdgoel-wn9jyoHjkQJKJ7c7qRbbSvk",
@@ -520,6 +520,17 @@
         // ★ 每位使用者各自的「目前帳冊」記錄（本機保存，不與他人共用）
         const USER_LEDGER_KEY = 'travelAccountingUserLedger';
         let autoLedgerPending = false;   // 登入後尚未完成自動挑選帳冊
+        let ledgerPanelExpanded = false; // 帳冊面板展開狀態，只由使用者點擊改變，同步/重繪不得強制收合
+        function sameLedgerId(a, b) { return a != null && b != null && String(a) === String(b); }
+        function findLedgerById(id) { return appData.ledgers.find(l => sameLedgerId(l.id, id)); }
+        function applyLedgerPanelState() {
+            const el = document.getElementById('ledgerCollapsible');
+            const chevron = document.getElementById('ledgerChevron');
+            if (!el) return;
+            el.style.maxHeight = ledgerPanelExpanded ? '800px' : '0px';
+            el.style.opacity = ledgerPanelExpanded ? '1' : '0';
+            if (chevron) chevron.classList.toggle('rotate-180', ledgerPanelExpanded);
+        }
 
         // ----- 手機號碼標準化（僅保留數字） -----
         function normalizePhone(phone) {
@@ -699,6 +710,10 @@
             if (!user) return null;
             const accessible = appData.ledgers.filter(l => canUserAccessLedger(l, user));
             if (accessible.length === 0) return null;
+            // 優先還原該使用者上次手動選擇的帳冊，不跳回預設第一本
+            const savedId = getSavedLedgerIdForUser();
+            const saved = accessible.find(l => sameLedgerId(l.id, savedId));
+            if (saved && (!saved.locked || user.email === APP_ADMIN_EMAIL)) return saved.id;
             const firstUnlocked = accessible.find(l => !l.locked);
             return firstUnlocked ? firstUnlocked.id : null;
         }
@@ -708,6 +723,8 @@
             if (!autoLedgerPending) return;
             if (!currentUser) return;
             if (!appData.ledgers || appData.ledgers.length === 0) return; // 等資料到齊再挑
+            const cur = findLedgerById(appData.currentLedgerId);
+            if (cur && canUserAccessLedger(cur, currentUser)) { autoLedgerPending = false; return; }
             appData.currentLedgerId = pickAutoLedgerForUser(currentUser);
             autoLedgerPending = false;
             if (appData.currentLedgerId) setSavedLedgerIdForUser(appData.currentLedgerId);
@@ -720,7 +737,7 @@
                 return false;
             }
             if (!appData.currentLedgerId) return false;
-            const l = appData.ledgers.find(x => x.id === appData.currentLedgerId);
+            const l = findLedgerById(appData.currentLedgerId);
             if (!l || !canUserAccessLedger(l, currentUser)) {
                 appData.currentLedgerId = null;
                 return true;
@@ -735,10 +752,12 @@
             sel.dataset.persistBound = '1';
             sel.addEventListener('change', function () {
                 autoLedgerPending = false;
-                appData.currentLedgerId = this.value || null;
+                const chosen = findLedgerById(this.value);
+                appData.currentLedgerId = chosen ? chosen.id : null;
                 if (currentUser) setSavedLedgerIdForUser(appData.currentLedgerId);
+                ledgerPanelExpanded = false; // 使用者完成切換後才收合
                 updateUI();
-                saveData();
+                // 切換帳冊只是本機選擇，不寫入共用資料，避免 Firebase 回音觸發重繪
             });
         }
         // ==================== 以上為使用者帳冊隔離機制 ====================
@@ -1116,7 +1135,7 @@
                     } else {
                         ensureAutoLedgerSelection();
                         if (appData.currentLedgerId &&
-                            !appData.ledgers.some(l => l.id === appData.currentLedgerId)) {
+                            !appData.ledgers.some(l => sameLedgerId(l.id, appData.currentLedgerId))) {
                             autoLedgerPending = true;
                             ensureAutoLedgerSelection();
                             updateUI();
@@ -2164,7 +2183,7 @@ function addMainCat() { let val = document.getElementById('newMainCatInput')?.va
 
             visibleLedgers.forEach(l=>select.add(new Option(`${l.name}${l.locked?' (已鎖定)':''}`, l.id)));
             
-            const currentLedger = appData.ledgers.find(l => l.id === appData.currentLedgerId);
+            const currentLedger = findLedgerById(appData.currentLedgerId);
             const canEdit = canEditCurrentLedger();
             const isAdmin = currentUser && currentUser.email === APP_ADMIN_EMAIL;
 
@@ -2182,14 +2201,12 @@ function addMainCat() { let val = document.getElementById('newMainCatInput')?.va
                 restoreBtn.classList.add('hidden');
             }
             
-            if(appData.currentLedgerId && visibleLedgers.some(l=>l.id===appData.currentLedgerId)){
-                select.value = appData.currentLedgerId;
+            if(appData.currentLedgerId && visibleLedgers.some(l=>sameLedgerId(l.id, appData.currentLedgerId))){
+                select.value = String(appData.currentLedgerId);
                 upgradeAllExpenses();
                 updateLedgerInfoPanel();
                 renderExpenseList();
-                document.getElementById('ledgerCollapsible').style.maxHeight = '0px';
-                document.getElementById('ledgerCollapsible').style.opacity = '0';
-                document.getElementById('ledgerChevron').classList.remove('rotate-180');
+                applyLedgerPanelState(); // 保持使用者展開/收合狀態，同步重繪不強制收合
                 document.getElementById('ledgerMetaSummary').classList.remove('hidden');
                 
                 const addExpenseBtn = document.getElementById('addExpenseBtn');
@@ -2588,7 +2605,7 @@ function addMainCat() { let val = document.getElementById('newMainCatInput')?.va
             document.getElementById('toggleLockLedgerBtn').onclick = () => { const l=appData.ledgers.find(l=>l.id===appData.currentLedgerId); if(l){ l.locked=!l.locked; saveData(); updateUI(); showToast(l.locked?'帳冊已鎖定':'帳冊已解鎖'); } };
             document.getElementById('ledgerForm').onsubmit = handleLedgerSubmit;
             document.getElementById('ledgerCancelBtn').onclick = closeLedgerModal;
-            document.getElementById('ledgerToggleHeader').onclick = () => { const el=document.getElementById('ledgerCollapsible'); const chevron=document.getElementById('ledgerChevron'); if(el.style.maxHeight==='0px' || !el.style.maxHeight){ el.style.maxHeight='800px'; el.style.opacity='1'; chevron.classList.add('rotate-180'); updateLedgerInfoPanel(); } else { el.style.maxHeight='0px'; el.style.opacity='0'; chevron.classList.remove('rotate-180'); } };
+            document.getElementById('ledgerToggleHeader').onclick = () => { ledgerPanelExpanded = !ledgerPanelExpanded; applyLedgerPanelState(); if (ledgerPanelExpanded) updateLedgerInfoPanel(); };
             
             window.onclick = (e) => {};
             
