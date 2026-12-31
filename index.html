@@ -315,15 +315,6 @@
         </div>
 
 
-        <div id="authManagerPanel" class="hidden bg-white rounded-2xl shadow-sm border border-slate-200 mb-6 p-5">
-            <h3 class="font-bold text-slate-800 mb-1">👑 授權管理者</h3>
-            <p class="text-xs text-slate-500 mb-3">只有最高權限管理者可授權或取消授權。授權管理者通過 Google 驗證後可新增並管理自己的帳冊；取消授權後仍可管理自己已建立的帳冊，只是不能再新增。</p>
-            <div class="flex flex-wrap gap-2 mb-3">
-                <input id="authManagerEmailInput" type="email" placeholder="授權管理者 Email" class="border rounded-lg px-3 py-2 flex-1 min-w-[220px] text-sm">
-                <button id="addAuthManagerBtn" class="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm">新增授權</button>
-            </div>
-            <div id="authManagerList" class="space-y-2"></div>
-        </div>
         <div id="noAccessPanel" class="hidden bg-amber-50 border border-amber-200 rounded-2xl mb-6 p-6 text-center">
             <div class="text-3xl mb-2">🔒</div>
             <h3 class="font-bold text-slate-800 mb-2">目前帳號沒有可存取的帳冊</h3>
@@ -420,7 +411,7 @@
     <div id="aboutModal" class="modal"><div class="modal-content"><div class="flex justify-between"><h3 class="text-xl font-bold">關於</h3><button class="close-modal-x"><i class="fas fa-times"></i></button></div>
             <div class="flex justify-center my-3"><video id="albumAnimVideo" autoplay muted loop playsinline style="width:140px;height:140px;border-radius:24px;object-fit:cover;background:#eef2ff"></video></div>
             <p class="text-center text-sm">旅遊收支記帳管家 Pro<br>版本 <span id="aboutVersion"></span></p>
-            <p class="text-center text-sm mt-3 leading-7">構想：Jumper.hsu<br>設計：DeepSeek<br>優化：muse.ai<br>版次：20270101.04</p>
+            <p class="text-center text-sm mt-3 leading-7">構想：Jumper.hsu<br>設計：DeepSeek<br>優化：muse.ai<br>版次：20270101.05</p>
             <div id="qrcodeContainer" class="flex justify-center my-4"></div></div></div>
     
     <div id="userProfileModal" class="modal">
@@ -456,6 +447,16 @@
                     <button type="button" id="switchUserBtn" class="border border-slate-300 text-slate-600 px-4 py-2 rounded hover:bg-slate-50">切換使用者</button>
                 </div>
             </form>
+            <!-- 授權管理者：僅最高權限（jumper.hsu@gmail.com 且 Google 檢核通過）在使用者資料頁顯示 -->
+        <div id="authManagerPanel" class="hidden mt-5 bg-slate-50 rounded-2xl border border-slate-200 p-4">
+            <h3 class="font-bold text-slate-800 mb-1">👑 授權管理者</h3>
+            <p class="text-xs text-slate-500 mb-3">只有最高權限管理者可授權或取消授權。授權管理者通過 Google 驗證後可新增並管理自己的帳冊；取消授權後仍可管理自己已建立的帳冊，只是不能再新增。</p>
+            <div class="flex flex-wrap gap-2 mb-3">
+                <input id="authManagerEmailInput" type="email" placeholder="授權管理者 Email" class="border rounded-lg px-3 py-2 flex-1 min-w-[220px] text-sm">
+                <button id="addAuthManagerBtn" class="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm">新增授權</button>
+            </div>
+            <div id="authManagerList" class="space-y-2"></div>
+        </div>
         </div>
     </div>
     
@@ -553,7 +554,7 @@
 
     <script>
         // ==================== 核心功能 ====================
-        const CURRENT_VERSION = 'v20270101.004';
+        const CURRENT_VERSION = 'v20270101.005';
         const APP_ADMIN_EMAIL = 'jumper.hsu@gmail.com';
         const firebaseConfig = {
             apiKey: "AIzaSyBpnGdgoel-wn9jyoHjkQJKJ7c7qRbbSvk",
@@ -1496,6 +1497,7 @@
                 title.innerText = '登入 / 註冊';
                 adminBadge.classList.add('hidden');
             }
+            renderAuthManagerPanel();
             modal.style.display = 'block';
         }
         // ★ 修改：切換使用者時依各自的紀錄還原或自動挑選
@@ -3104,6 +3106,7 @@ function addMainCat() { let val = document.getElementById('newMainCatInput')?.va
             document.getElementById('voiceInputBtn').onclick = showVoiceModal;
             document.getElementById('adminVerifyBtn').onclick = verifyAdminWithGoogle;
             document.getElementById('addAuthManagerBtn').onclick = addAuthorizedManager;
+            document.getElementById('authManagerEmailInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addAuthorizedManager(); } });
             document.getElementById('noAccessSwitchBtn').onclick = () => document.getElementById('switchUserBtn').click();
             document.getElementById('expenseList').addEventListener('click', (e) => {
                 const btn = e.target.closest('[data-action]'); if (!btn) return;
