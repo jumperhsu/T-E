@@ -93,6 +93,36 @@
             <div class="bg-white rounded-xl shadow-sm p-5"><h3 class="font-bold text-lg mb-4">支出明細（可勾選未結項目批次結帳）</h3><div id="expenseDetailList" class="space-y-3 max-h-[500px] overflow-y-auto"></div></div>
         </div>
     </main>
+
+    <div id="exportModal" class="fixed inset-0 z-50 hidden items-center justify-center" style="background:rgba(15,23,42,.55)">
+        <div class="bg-white rounded-2xl shadow-xl p-6 mx-4" style="width:420px;max-width:94vw">
+            <h3 class="font-bold text-lg mb-4">📄 匯出 PDF 設定</h3>
+            <label class="block text-sm font-bold text-slate-600 mb-1">匯出範圍</label>
+            <select id="exportRange" class="w-full border rounded-lg p-2 mb-3">
+                <option value="all">全部記錄</option>
+                <option value="filter">目前篩選結果（金主／分攤人員）</option>
+                <option value="month">指定月份</option>
+            </select>
+            <select id="exportMonth" class="w-full border rounded-lg p-2 mb-3 hidden"></select>
+            <div class="space-y-2 mb-4 text-sm">
+                <label class="flex items-center gap-2"><input type="checkbox" id="exportIncludeSettlement" checked> 成員結算表與轉帳建議</label>
+                <label class="flex items-center gap-2"><input type="checkbox" id="exportIncludeCategory" checked> 科目統計</label>
+                <label class="flex items-center gap-2"><input type="checkbox" id="exportIncludeDetail" checked> 支出明細表</label>
+            </div>
+            <div id="exportPreview" class="text-sm text-slate-500 mb-4"></div>
+            <div class="flex justify-end gap-2">
+                <button id="exportCancelBtn" class="bg-gray-200 text-gray-700 px-4 py-2 rounded-lg">取消</button>
+                <button id="exportConfirmBtn" class="bg-red-500 text-white px-5 py-2 rounded-lg font-bold">開始匯出</button>
+            </div>
+        </div>
+    </div>
+    <div id="exportProgress" class="fixed inset-0 z-50 hidden items-center justify-center" style="background:rgba(15,23,42,.55)">
+        <div class="bg-white rounded-2xl shadow-xl p-6 mx-4 text-center" style="width:360px;max-width:94vw">
+            <div class="font-bold mb-2">正在產生 PDF…</div>
+            <div id="exportProgressText" class="text-sm text-slate-500 mb-3">準備中</div>
+            <div class="w-full bg-slate-200 rounded-full" style="height:10px"><div id="exportProgressBar" class="bg-red-500 rounded-full" style="height:10px;width:0%"></div></div>
+        </div>
+    </div>
     <div id="toast" class="fixed bottom-6 right-6 bg-slate-800 text-white px-6 py-3 rounded-lg hidden z-50"></div>
 
     <script>
@@ -113,6 +143,7 @@
         let verifiedEmail = null;
         let appData = { ledgers: [], expenses: [], authorizedManagers: [] };
         let currentLedgerId = null, currentUser = null, charts = {};
+        let currentLedger = null, canViewCurrentLedger = false;
 
         // 強化升級函數：確保舊資料能轉換為標準結構（補齊 category.main / location.city 等物件）
         function upgradeOldExpense(exp) {
@@ -280,6 +311,7 @@
                 identifiersMatch(m.email, currentUser.email) ||
                 identifiersMatch(m.phone, currentUser.email));
             updateAdminVerifyBar(claimsPrivileged && !isVerified && !isAdmin);
+            currentLedger = ledger; canViewCurrentLedger = !!isMember;
             if(!isMember) {
                 if (claimsPrivileged && !isVerified) {
                     document.getElementById('queryResults').innerHTML = '<div class="bg-white rounded-xl p-8 text-center text-slate-600">🔐 管理身分需先通過上方 Google 驗證，驗證通過後自動載入。</div>';
@@ -569,31 +601,214 @@
             charts.city = new Chart(document.getElementById('cityChart'),{type:'doughnut',data:{labels:Object.keys(cityMap),datasets:[{data:Object.values(cityMap),backgroundColor:['#3b82f6','#ef4444','#10b981','#f59e0b','#8b5cf6']}]}});
         }
 
-        async function exportToPDF() {
-            try {
+        // ===== PDF 匯出（專用報表版面，分段渲染避免切列與截斷） =====
+        function escHtml(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
+        function fmtMoney(n){const v=Number(n)||0;return v.toLocaleString('zh-TW',{minimumFractionDigits:0,maximumFractionDigits:2});}
+        function ledgerExpenses(){return (appData.expenses||[]).filter(e=>sameLedgerId(e.ledgerId,currentLedgerId));}
+        function getExportExpenses(){
+            const range=document.getElementById('exportRange').value;
+            let list=ledgerExpenses();
+            if(range==='filter'){
+                const p=document.getElementById('queryPayer').value, sp=document.getElementById('querySplitter').value;
+                if(p) list=list.filter(e=>e.payer===p);
+                if(sp) list=list.filter(e=>(e.splitters||[]).includes(sp));
+            } else if(range==='month'){
+                const m=document.getElementById('exportMonth').value;
+                if(m) list=list.filter(e=>String(e.date||'').slice(0,7)===m);
+            }
+            return list.slice().sort((a,b)=>new Date(`${a.date} ${a.time||''}`)-new Date(`${b.date} ${b.time||''}`));
+        }
+        function buildExportData(expenses, ledger){
+            const total=expenses.reduce((s,e)=>s+(Number(e.amount)||0),0);
+            const treatTotal=expenses.filter(e=>e.isTreat).reduce((s,e)=>s+(Number(e.amount)||0),0);
+            const splitTotal=total-treatTotal;
+            const members={};
+            const ensure=n=>{if(!members[n])members[n]={name:n,paid:0,treatPaid:0,share:0,unsettledOwe:0,unsettledDue:0};return members[n];};
+            (ledger.members||[]).forEach(m=>{if(m&&m.name)ensure(m.name);});
+            const debts={}; // debts[debtor][creditor]=amount (unsettled only)
+            let unsettledTotal=0;
+            expenses.forEach(e=>{
+                const amt=Number(e.amount)||0, avg=Number(e.averageAmount)||0;
+                if(e.payer){const pm=ensure(e.payer); if(e.isTreat)pm.treatPaid+=amt; else pm.paid+=amt;}
+                if(!e.isTreat)(e.splitters||[]).forEach(sp=>{
+                    const sm=ensure(sp); sm.share+=avg;
+                    const settled=e.splitterSettled?e.splitterSettled[sp]===true:false;
+                    if(!settled && sp!==e.payer){
+                        sm.unsettledOwe+=avg; if(e.payer)ensure(e.payer).unsettledDue+=avg; unsettledTotal+=avg;
+                        if(e.payer){debts[sp]=debts[sp]||{};debts[sp][e.payer]=(debts[sp][e.payer]||0)+avg;}
+                    }
+                });
+            });
+            // 轉帳建議：淨額貪婪配對（未結清）
+            const net={}; Object.values(members).forEach(m=>{net[m.name]=Math.round((m.unsettledDue-m.unsettledOwe)*100)/100;});
+            const creditors=Object.keys(net).filter(n=>net[n]>0.004).sort((a,b)=>net[b]-net[a]);
+            const debtors=Object.keys(net).filter(n=>net[n]<-0.004).sort((a,b)=>net[a]-net[b]);
+            const transfers=[]; let ci=0,di=0;
+            const cRem=creditors.map(n=>net[n]), dRem=debtors.map(n=>-net[n]);
+            while(ci<creditors.length&&di<debtors.length){
+                const pay=Math.min(cRem[ci],dRem[di]);
+                if(pay>0.004)transfers.push({from:debtors[di],to:creditors[ci],amount:Math.round(pay*100)/100});
+                cRem[ci]-=pay; dRem[di]-=pay;
+                if(cRem[ci]<=0.004)ci++; if(dRem[di]<=0.004)di++;
+            }
+            const catMap={};
+            expenses.forEach(e=>{
+                const main=e.category?.main?.name||e.category?.mainName||'未分類';
+                const sub=e.category?.sub?.name||e.category?.subName||'（無子科目）';
+                catMap[main]=catMap[main]||{name:main,total:0,count:0,subs:{}};
+                catMap[main].total+=Number(e.amount)||0; catMap[main].count++;
+                catMap[main].subs[sub]=catMap[main].subs[sub]||{name:sub,total:0,count:0};
+                catMap[main].subs[sub].total+=Number(e.amount)||0; catMap[main].subs[sub].count++;
+            });
+            const categories=Object.values(catMap).sort((a,b)=>b.total-a.total)
+                .map(c=>({...c,subs:Object.values(c.subs).sort((a,b)=>b.total-a.total)}));
+            const dates=expenses.map(e=>e.date).filter(Boolean).sort();
+            return {total,treatTotal,splitTotal,unsettledTotal,count:expenses.length,
+                members:Object.values(members),transfers,categories,
+                period:dates.length?dates[0]+' ～ '+dates[dates.length-1]:'—'};
+        }
+        function reportTable(headers,rows,colAlign){
+            const th=headers.map((h,i)=>`<th style="border:1px solid #cbd5e1;background:#1e40af;color:#fff;padding:6px 8px;font-size:13px;text-align:${(colAlign&&colAlign[i])||'left'}">${escHtml(h)}</th>`).join('');
+            const trs=rows.map((r,ri)=>'<tr style="background:'+(ri%2?'#f8fafc':'#fff')+'">'+r.map((c,i)=>`<td style="border:1px solid #e2e8f0;padding:5px 8px;font-size:13px;text-align:${(colAlign&&colAlign[i])||'left'};vertical-align:top">${c}</td>`).join('')+'</tr>').join('');
+            return `<table style="width:100%;border-collapse:collapse;margin:8px 0 16px"><thead><tr>${th}</tr></thead><tbody>${trs}</tbody></table>`;
+        }
+        function chunkRows(rows,size){const out=[];for(let i=0;i<rows.length;i+=size)out.push(rows.slice(i,i+size));return out.length?out:[[]];}
+        function buildReportChunks(expenses,ledger,opts){
+            const d=buildExportData(expenses,ledger);
+            const now=new Date();
+            const exportDate=now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0');
+            const memberNames=(ledger.members||[]).map(m=>m&&m.name).filter(Boolean).join('、')||'—';
+            const chunks=[];
+            let first=`<div style="text-align:center;padding:18px 0 6px">
+                <div style="font-size:30px;font-weight:800;color:#1e3a8a">🧾 ${escHtml(ledger.name||'旅遊收支帳冊')}</div>
+                <div style="font-size:16px;color:#475569;margin-top:6px">收支統計與結算報表</div>
+                <div style="font-size:13px;color:#64748b;margin-top:10px">匯出日期：${exportDate}　｜　記錄期間：${escHtml(d.period)}　｜　匯出筆數：${d.count} 筆<br>成員：${escHtml(memberNames)}</div></div>
+                <h3 style="font-size:18px;color:#1e40af;border-bottom:2px solid #bfdbfe;padding-bottom:4px">收支總覽</h3>
+                <div style="display:flex;gap:12px;margin:12px 0">
+                ${[['總支出',d.total,'#0f172a'],['分攤支出',d.splitTotal,'#7c3aed'],['請客總額',d.treatTotal,'#db2777'],['未結清金額',d.unsettledTotal,'#dc2626']].map(([t,v,c])=>`<div style="flex:1;border:1px solid #e2e8f0;border-radius:12px;padding:14px;text-align:center"><div style="font-size:13px;color:#64748b">${t}</div><div style="font-size:24px;font-weight:800;color:${c}">$${fmtMoney(v)}</div></div>`).join('')}
+                </div>`;
+            chunks.push(first);
+            if(opts.settlement){
+                const rows=d.members.map(m=>{
+                    const net=m.unsettledDue-m.unsettledOwe;
+                    return [escHtml(m.name),'$'+fmtMoney(m.paid),'$'+fmtMoney(m.treatPaid),'$'+fmtMoney(m.share),
+                        m.unsettledDue>0.004?'<span style="color:#16a34a;font-weight:700">應收 $'+fmtMoney(m.unsettledDue)+'</span>':'—',
+                        m.unsettledOwe>0.004?'<span style="color:#dc2626;font-weight:700">應付 $'+fmtMoney(m.unsettledOwe)+'</span>':'—',
+                        '<b style="color:'+(net>=0?'#16a34a':'#dc2626')+'">'+(net>=0?'+':'−')+'$'+fmtMoney(Math.abs(net))+'</b>'];
+                });
+                chunkRows(rows,14).forEach((part,idx)=>{
+                    const html=`<h3 style="font-size:18px;color:#1e40af;border-bottom:2px solid #bfdbfe;padding-bottom:4px">成員結算表${idx?'（續）':''}</h3>`
+                        +reportTable(['成員','代墊付款','請客','應分攤','未結應收','未結應付','淨額'],part,['left','right','right','right','right','right','right']);
+                    if(idx===0)chunks[0]+=html; else chunks.push(html); // 首頁封面+總覽+結算表同頁，不浪費版面
+                });
+                const tRows=d.transfers.length?d.transfers.map(t=>[escHtml(t.from),'→',escHtml(t.to),'<b style="color:#dc2626">$'+fmtMoney(t.amount)+'</b>'])
+                    :[['—','','全部結清，無需轉帳','']];
+                chunks.push(`<h3 style="font-size:18px;color:#1e40af;border-bottom:2px solid #bfdbfe;padding-bottom:4px">結算建議（未結清淨額配對）</h3>`
+                    +reportTable(['付款人','','收款人','金額'],tRows,['left','center','left','right']));
+            }
+            if(opts.category){
+                const rows=[];
+                d.categories.forEach(c=>{
+                    const pct=d.total>0?(c.total/d.total*100).toFixed(1):'0.0';
+                    rows.push(['<b>'+escHtml(c.name)+'</b>',c.count+' 筆','<b>$'+fmtMoney(c.total)+'</b>','<b>'+pct+'%</b>']);
+                    c.subs.forEach(s=>rows.push(['　└ '+escHtml(s.name),s.count+' 筆','$'+fmtMoney(s.total),d.total>0?(s.total/d.total*100).toFixed(1)+'%':'0.0%']));
+                });
+                chunkRows(rows,24).forEach((part,idx)=>{
+                    chunks.push(`<h3 style="font-size:18px;color:#1e40af;border-bottom:2px solid #bfdbfe;padding-bottom:4px">科目統計${idx?'（續）':''}</h3>`
+                        +reportTable(['科目','筆數','金額','占總支出'],part,['left','right','right','right']));
+                });
+            }
+            if(opts.detail){
+                const rows=expenses.map(e=>{
+                    const cat=(e.category?.main?.name||e.category?.mainName||'未分類')+((e.category?.sub?.name||e.category?.subName)?'／'+(e.category?.sub?.name||e.category?.subName):'');
+                    const loc=(e.location?.city?.name||e.location?.cityName||'')+((e.location?.district?.name||e.location?.districtName)?' '+(e.location?.district?.name||e.location?.districtName):'');
+                    const splitters=(e.splitters||[]).join('、');
+                    let status;
+                    if(e.isTreat)status='<span style="color:#db2777">請客</span>';
+                    else{
+                        const unsettled=(e.splitters||[]).filter(sp=>!(e.splitterSettled&&e.splitterSettled[sp]===true)&&sp!==e.payer);
+                        status=unsettled.length?'<span style="color:#d97706">未結清（'+escHtml(unsettled.join('、'))+'）</span>':'<span style="color:#16a34a">已結清</span>';
+                    }
+                    return [escHtml(e.date||''),escHtml(e.description||''),escHtml(cat),escHtml(loc||'—'),escHtml(e.payer||''),escHtml(splitters),
+                        '<b style="color:'+(e.isTreat?'#db2777':'#0f172a')+'">$'+fmtMoney(e.amount)+'</b>',status];
+                });
+                chunkRows(rows,20).forEach((part,idx)=>{
+                    chunks.push(`<h3 style="font-size:18px;color:#1e40af;border-bottom:2px solid #bfdbfe;padding-bottom:4px">支出明細${idx?'（續）':''}</h3>`
+                        +reportTable(['日期','摘要','科目','地點','付款人','分攤人','金額','結算狀態'],part,
+                            ['left','left','left','left','left','left','right','left']));
+                });
+            }
+            return {chunks,data:d,exportDate};
+        }
+        function openExportModal(){
+            if(!canViewCurrentLedger||!currentLedger){showToast('🔒 目前帳號沒有這本帳冊的權限，無法匯出');return;}
+            const months=[...new Set(ledgerExpenses().map(e=>String(e.date||'').slice(0,7)).filter(m=>/^\d{4}-\d{2}$/.test(m)))].sort().reverse();
+            const sel=document.getElementById('exportMonth');
+            sel.innerHTML=months.map(m=>`<option value="${m}">${m}</option>`).join('')||'<option value="">（無月份）</option>';
+            updateExportPreview();
+            const modal=document.getElementById('exportModal');
+            modal.classList.remove('hidden'); modal.classList.add('flex');
+        }
+        function closeExportModal(){const m=document.getElementById('exportModal');m.classList.add('hidden');m.classList.remove('flex');}
+        function updateExportPreview(){
+            const range=document.getElementById('exportRange').value;
+            document.getElementById('exportMonth').classList.toggle('hidden',range!=='month');
+            const list=getExportExpenses();
+            const total=list.reduce((s,e)=>s+(Number(e.amount)||0),0);
+            document.getElementById('exportPreview').innerText='將匯出 '+list.length+' 筆，總支出 $'+fmtMoney(total)+'（A4 橫式）';
+        }
+        async function exportToPDF(){
+            if(!canViewCurrentLedger||!currentLedger){showToast('🔒 目前帳號沒有這本帳冊的權限，無法匯出');return;}
+            const expenses=getExportExpenses();
+            if(!expenses.length){showToast('所選範圍沒有記錄，無法匯出');return;}
+            const opts={settlement:document.getElementById('exportIncludeSettlement').checked,
+                category:document.getElementById('exportIncludeCategory').checked,
+                detail:document.getElementById('exportIncludeDetail').checked};
+            closeExportModal();
+            const progress=document.getElementById('exportProgress');
+            const pText=document.getElementById('exportProgressText');
+            const pBar=document.getElementById('exportProgressBar');
+            const setProgress=(pct,msg)=>{pBar.style.width=pct+'%';pText.innerText=msg;};
+            progress.classList.remove('hidden'); progress.classList.add('flex');
+            const btn=document.getElementById('exportPdfBtn'); btn.disabled=true;
+            let holder=null;
+            try{
+                setProgress(5,'載入 PDF 模組…');
                 await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js');
                 await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js');
-            } catch(e) { showToast('❌ PDF 模組載入失敗：' + (e.message || e)); return; }
-            const element = document.getElementById('pdf-export-area');
-            try {
-                const canvas = await html2canvas(element, { scale: 2, backgroundColor: '#ffffff' });
-                const imgData = canvas.toDataURL('image/png');
-                const { jsPDF } = window.jspdf;
-                const pdf = new jsPDF('p', 'mm', 'a4');
-                const imgWidth = 210;
-                const imgHeight = (canvas.height * imgWidth) / canvas.width;
-                let heightLeft = imgHeight, position = 0;
-                pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight);
-                heightLeft -= (pdf.internal.pageSize.height - 10);
-                while (heightLeft > 0) {
-                    position = heightLeft - imgHeight;
-                    pdf.addPage();
-                    pdf.addImage(imgData, 'PNG', 0, position, imgWidth, imgHeight);
-                    heightLeft -= pdf.internal.pageSize.height;
+                const {chunks,exportDate}=buildReportChunks(expenses,currentLedger,opts);
+                holder=document.createElement('div');
+                holder.style.cssText='position:fixed;left:-10000px;top:0;width:1120px;background:#fff;font-family:"Noto Sans TC",sans-serif;color:#0f172a';
+                document.body.appendChild(holder);
+                const {jsPDF}=window.jspdf;
+                const pdf=new jsPDF('l','mm','a4'); // 明細多欄，A4 橫式
+                const pageW=297,pageH=210,margin=10;
+                for(let i=0;i<chunks.length;i++){
+                    setProgress(10+Math.round(85*i/chunks.length),'產生第 '+(i+1)+' / '+chunks.length+' 頁…');
+                    holder.innerHTML='<div style="padding:28px 36px">'+chunks[i]
+                        +'<div style="margin-top:14px;padding-top:8px;border-top:1px solid #e2e8f0;font-size:12px;color:#94a3b8;display:flex;justify-content:space-between"><span>'
+                        +escHtml(currentLedger.name||'旅遊收支帳冊')+'</span><span>第 '+(i+1)+' / '+chunks.length+' 頁</span></div></div>';
+                    await new Promise(r=>setTimeout(r,30)); // 讓瀏覽器喘口氣，大帳冊不卡死
+                    const canvas=await html2canvas(holder,{scale:2,backgroundColor:'#ffffff'});
+                    const imgW=pageW-margin*2;
+                    let imgH=canvas.height*imgW/canvas.width;
+                    const maxH=pageH-margin*2;
+                    let drawW=imgW;
+                    if(imgH>maxH){drawW=imgW*maxH/imgH;imgH=maxH;}
+                    if(i>0)pdf.addPage();
+                    pdf.addImage(canvas.toDataURL('image/jpeg',0.92),'JPEG',(pageW-drawW)/2,margin,drawW,imgH);
                 }
-                pdf.save(`travel_report_${new Date().toISOString().slice(0,19)}.pdf`);
-                showToast('PDF 匯出成功');
-            } catch(err) { showToast('PDF 匯出失敗'); }
+                setProgress(100,'完成，正在下載…');
+                const safeName=String(currentLedger.name||'旅遊收支帳冊').replace(/[\\/:*?"<>|]/g,'_');
+                pdf.save(safeName+'_收支報表_'+exportDate.replace(/-/g,'')+'.pdf');
+                showToast('✅ PDF 匯出成功（'+chunks.length+' 頁）');
+            }catch(err){
+                showToast('❌ PDF 匯出失敗：'+((err&&err.message)||err));
+            }finally{
+                if(holder)holder.remove();
+                progress.classList.add('hidden'); progress.classList.remove('flex');
+                btn.disabled=false;
+            }
         }
 
         function setupEvents(ledger) {
@@ -601,7 +816,10 @@
             document.getElementById('resetBtn').onclick = () => { document.getElementById('queryPayer').value=''; document.getElementById('querySplitter').value=''; applyFiltersAndRender(); };
             document.getElementById('updateChartsBtn').onclick = () => updateChartsWithFilter();
             document.getElementById('batchSettleBtn').onclick = () => batchSettle();
-            document.getElementById('exportPdfBtn').onclick = () => exportToPDF();
+            document.getElementById('exportPdfBtn').onclick = () => openExportModal();
+            document.getElementById('exportCancelBtn').onclick = () => closeExportModal();
+            document.getElementById('exportConfirmBtn').onclick = () => exportToPDF();
+            ['exportRange','exportMonth'].forEach(id=>{document.getElementById(id).onchange=updateExportPreview;});
             document.getElementById('backToMainBtn').onclick = () => { window.location.href = `index.html?ledgerId=${currentLedgerId}`; };
             
             const tabChartBtn = document.getElementById('tabChartBtn');
