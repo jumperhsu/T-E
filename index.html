@@ -5,11 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
     <title>旅遊收支記帳管家 - 完整語音版</title>
     <link href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css" rel="stylesheet">
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-database-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
     <style>
         @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@300;400;500;700&display=swap');
         body { font-family: 'Noto Sans TC', sans-serif; background-color: #f3f4f6; }
@@ -256,6 +255,14 @@
                 transform: translateY(3px);
             }
         }
+
+        /* v20270101.001 介面效能優化 */
+        #expenseList .expense-card{padding:10px 12px !important;border-radius:12px}
+        #expenseList .expense-card .mt-2{margin-top:4px !important}
+        #backToTopBtn{position:fixed;right:18px;bottom:calc(18px + env(safe-area-inset-bottom));width:48px;height:48px;border-radius:9999px;background:#1e3a5f;color:#fff;font-size:20px;box-shadow:0 6px 16px rgba(0,0,0,.25);z-index:900;opacity:0;pointer-events:none;transition:opacity .25s}
+        #backToTopBtn.show{opacity:1;pointer-events:auto}
+        @media(min-width:1200px){#backToTopBtn{left:calc(50% + 528px);right:auto}}
+        #adminVerifyBar{display:none}
     </style>
 </head>
 <body class="bg-gray-50 text-slate-800">
@@ -267,13 +274,17 @@
             </div>
             <div class="flex items-center gap-3">
                 <a href="旅遊收支記帳管家_操作手冊.html" target="_blank" rel="noopener noreferrer" class="bg-slate-100 text-slate-600 px-3 py-2 rounded-lg text-sm font-medium hover:bg-slate-200 transition flex items-center gap-2"><i class="fas fa-book-open"></i></a>
-                <div id="firebaseStatus" class="text-xs px-2 py-1 rounded-full bg-red-100 text-red-600 flex items-center gap-1"><i class="fas fa-plug"></i> <span>連線中...</span></div>
+                <span id="saveStatus" class="text-xs text-slate-500"></span><div id="firebaseStatus" class="text-xs px-2 py-1 rounded-full bg-red-100 text-red-600 flex items-center gap-1"><i class="fas fa-plug"></i> <span>連線中...</span></div>
                 <button id="viewStatsBtn" class="bg-indigo-50 text-indigo-600 px-4 py-2 rounded-lg text-sm font-medium hover:bg-indigo-100 transition flex items-center gap-2"><i class="fas fa-chart-pie"></i></button>
                 <div id="userBtn" class="w-9 h-9 flex items-center justify-center rounded-full cursor-pointer bg-slate-100 relative"><i class="fas fa-user"></i><div id="userStatusDot" class="absolute -bottom-1 -right-1 w-3 h-3 bg-red-400 rounded-full border-2 border-white"></div></div>
                 <div id="aboutBtn" class="w-9 h-9 flex items-center justify-center rounded-full cursor-pointer bg-slate-100"><i class="fas fa-info"></i></div>
             </div>
         </div>
     </nav>
+    <div id="adminVerifyBar" class="bg-amber-50 border-b border-amber-200 px-4 py-2 text-sm text-amber-800 flex flex-wrap items-center justify-center gap-3">
+        <span>🔐 您以管理者 Email 登入，管理功能需先通過 Google 檢核（僅限 jumper.hsu@gmail.com）。未檢核前以一般成員身分使用。</span>
+        <button id="adminVerifyBtn" class="bg-amber-500 text-white px-4 py-1.5 rounded-lg font-medium">Google 檢核</button>
+    </div>
 
     <main class="container mx-auto px-4 py-6 max-w-5xl">
         <div class="bg-white rounded-2xl shadow-sm border border-slate-200 mb-6 overflow-hidden">
@@ -311,7 +322,13 @@
                     <button id="addExpenseBtn" class="bg-green-600 text-white px-5 py-2.5 rounded-lg"><i class="fas fa-plus"></i> 記一筆</button>
                 </div>
             </div>
-            <div id="expenseList" class="space-y-4 max-h-[600px] overflow-y-auto"></div>
+            <div class="flex flex-wrap gap-2 mb-3">
+                <input id="expenseSearchInput" type="search" placeholder="🔍 搜尋摘要 / 付款人 / 地點 / 科目" class="border rounded-lg px-3 py-2 flex-1 min-w-[180px] text-sm">
+                <input id="expenseMonthInput" type="month" class="border rounded-lg px-3 py-2 text-sm">
+                <button id="expenseFilterClearBtn" class="border rounded-lg px-3 py-2 text-sm text-slate-600">清除篩選</button>
+            </div>
+            <div id="expenseList" class="space-y-2 max-h-[600px] overflow-y-auto"></div>
+            <div id="expenseListFooter" class="text-center text-xs text-slate-400 py-2"></div>
         </div>
     </main>
 
@@ -384,7 +401,11 @@
         </div>
     </div>
 
-    <div id="aboutModal" class="modal"><div class="modal-content"><div class="flex justify-between"><h3 class="text-xl font-bold">關於</h3><button class="close-modal-x"><i class="fas fa-times"></i></button></div><div id="qrcodeContainer" class="flex justify-center my-4"></div><p class="text-center text-sm">旅遊收支記帳管家 Pro<br>版本 <span id="aboutVersion"></span></p></div></div>
+    <div id="aboutModal" class="modal"><div class="modal-content"><div class="flex justify-between"><h3 class="text-xl font-bold">關於</h3><button class="close-modal-x"><i class="fas fa-times"></i></button></div>
+            <div class="flex justify-center my-3"><img src="data:image/webp;base64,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" alt="Album" style="width:120px;height:120px;border-radius:24px"></div>
+            <p class="text-center text-sm">旅遊收支記帳管家 Pro<br>版本 <span id="aboutVersion"></span></p>
+            <p class="text-center text-sm mt-3 leading-7">構想：Jumper.hsu<br>設計：DeepSeek<br>優化：muse.ai<br>版次：20270101.01</p>
+            <div id="qrcodeContainer" class="flex justify-center my-4"></div></div></div>
     
     <div id="userProfileModal" class="modal">
         <div class="modal-content">
@@ -511,11 +532,12 @@
         </div>
     </div>
     
+    <button id="backToTopBtn" title="回到最上方">↑</button>
     <div id="toast" class="fixed bottom-6 right-6 bg-slate-800 text-white px-6 py-3 rounded-lg hidden z-50 shadow-lg"></div>
 
     <script>
         // ==================== 核心功能 ====================
-        const CURRENT_VERSION = 'v20261229.009';
+        const CURRENT_VERSION = 'v20270101.001';
         const APP_ADMIN_EMAIL = 'jumper.hsu@gmail.com';
         const firebaseConfig = {
             apiKey: "AIzaSyBpnGdgoel-wn9jyoHjkQJKJ7c7qRbbSvk",
@@ -528,6 +550,8 @@
         };
         firebase.initializeApp(firebaseConfig);
         const db = firebase.database();
+        const auth = (typeof firebase.auth === 'function') ? firebase.auth() : null;
+        let adminVerified = false; // 管理者必須通過 Google 檢核且 email 符合才為 true
         
         let appData = { ledgers: [], currentLedgerId: null, expenses: [] };
         let currentUser = null;
@@ -725,11 +749,63 @@
                 return false;
             });
         }
-        // ★ 管理者判斷：只有 jumper.hsu@gmail.com 是管理者
+        // ★ 管理者判斷：只有 jumper.hsu@gmail.com 是管理者，且必須通過 Google 檢核
+        function claimsAdminEmail(user) {
+            user = user || currentUser;
+            return !!(user && user.email && identifiersMatch(user.email, APP_ADMIN_EMAIL));
+        }
         function isAdminUser(user) {
             user = user || currentUser;
-            if (!user || !user.email) return false;
-            return identifiersMatch(user.email, APP_ADMIN_EMAIL);
+            if (!claimsAdminEmail(user)) return false;
+            // 只有目前登入者本人通過 Google 檢核才給管理權限；手機號不認管理員
+            return user === currentUser && adminVerified;
+        }
+        function updateAdminVerifyBar() {
+            const bar = document.getElementById('adminVerifyBar');
+            if (!bar) return;
+            bar.style.display = (claimsAdminEmail() && !adminVerified) ? 'flex' : 'none';
+        }
+        async function verifyAdminWithGoogle() {
+            if (!auth) { showToast('❌ 登入模組載入失敗，無法檢核管理者'); return; }
+            const provider = new firebase.auth.GoogleAuthProvider();
+            provider.setCustomParameters({ prompt: 'select_account' });
+            try {
+                const result = await auth.signInWithPopup(provider);
+                const email = result && result.user && result.user.email;
+                if (identifiersMatch(email, APP_ADMIN_EMAIL)) {
+                    adminVerified = true;
+                    showToast('✅ 管理者檢核通過');
+                } else {
+                    adminVerified = false;
+                    showToast('❌ Google 帳號不是管理者 Email，未給予管理權限；可以一般成員身分繼續使用，或重新檢核選正確帳號');
+                    try { await auth.signOut(); } catch(e) {}
+                }
+            } catch(e) {
+                if (e && (e.code === 'auth/popup-blocked' || e.code === 'auth/cancelled-popup-request')) {
+                    try { await auth.signInWithRedirect(provider); return; } catch(e2) { showToast('❌ Google 檢核失敗：' + (e2.message || e2)); }
+                } else if (e && e.code === 'auth/popup-closed-by-user') {
+                    showToast('已取消 Google 檢核，管理功能維持鎖定');
+                } else {
+                    showToast('❌ Google 檢核失敗：' + ((e && e.message) || e));
+                }
+            }
+            updateAdminVerifyBar(); updateUserUI(); updateUI();
+        }
+        function initAdminAuth() {
+            if (!auth) return;
+            auth.getRedirectResult().catch(e => { if (e) showToast('❌ Google 檢核失敗：' + (e.message || e)); });
+            auth.onAuthStateChanged((fbUser) => {
+                const ok = !!(fbUser && identifiersMatch(fbUser.email, APP_ADMIN_EMAIL));
+                if (fbUser && !ok) {
+                    adminVerified = false;
+                    showToast('❌ Google 帳號不是管理者 Email，未給予管理權限');
+                    auth.signOut().catch(()=>{});
+                } else {
+                    adminVerified = ok;
+                }
+                updateAdminVerifyBar();
+                if (typeof updateUI === 'function' && document.getElementById('ledgerSelect')) { updateUserUI(); updateUI(); }
+            });
         }
         function canUserAccessLedger(ledger, user) {
             if (!ledger || !user) return false;
@@ -1143,23 +1219,79 @@
             });
         }
         let lastLocalSaveAt = 0;
+        // 離線或寫入失敗時記住「本機有未上傳修改」，關掉頁面也不會被雲端舊資料蓋掉
+        const PENDING_SYNC_KEY = 'travelAccountingPendingSyncAt';
+        let pendingPushInFlightAt = 0;
+        let pendingConflictWarned = false;
+        function getPendingSyncAt() {
+            try { return Number(localStorage.getItem(PENDING_SYNC_KEY)) || 0; } catch(e) { return 0; }
+        }
+        function setPendingSyncAt(v) {
+            try {
+                if (v) localStorage.setItem(PENDING_SYNC_KEY, String(v));
+                else localStorage.removeItem(PENDING_SYNC_KEY);
+            } catch(e) {}
+        }
+        // 決定未上傳修改與雲端版本的關係：none 無待上傳 / echo 雲端就是這次寫入 /
+        // conflict 雲端有更新的資料（不可覆蓋）/ push 本機較新，可上傳
+        function decidePendingSync(remoteUpdatedAt, pendingAt) {
+            if (!pendingAt) return 'none';
+            if (remoteUpdatedAt === pendingAt) return 'echo';
+            if (remoteUpdatedAt && remoteUpdatedAt > pendingAt) return 'conflict';
+            return 'push';
+        }
+        function pushPendingToFirebase(saveAt) {
+            if (!saveAt || pendingPushInFlightAt === saveAt) return;
+            if (!appData.ledgers || appData.ledgers.length === 0) { setPendingSyncAt(0); return; }
+            pendingPushInFlightAt = saveAt;
+            // 去掉 undefined，避免 Firebase 整筆寫入被拒；寫入失敗要顯示，不可靜默
+            const payload = JSON.parse(JSON.stringify({
+                ledgers: appData.ledgers,
+                expenses: appData.expenses || [],
+                updatedAt: saveAt
+            }));
+            db.ref('travel_data').update(payload).then(() => {
+                if (pendingPushInFlightAt === saveAt) pendingPushInFlightAt = 0;
+                if (getPendingSyncAt() === saveAt) setPendingSyncAt(0);
+                setSaveStatus('✅ 已儲存 ' + new Date().toTimeString().slice(0,8));
+            }).catch(e => {
+                if (pendingPushInFlightAt === saveAt) pendingPushInFlightAt = 0;
+                console.error(e);
+                showToast('❌ 雲端寫入失敗，資料已存本機，連線後會自動再上傳：' + (e && e.message ? e.message : e));
+            });
+        }
         // ★ 修改：只同步共用資料，並記錄每位使用者的選擇
+        let saveDebounceTimer = null;
+        function setSaveStatus(text) { const el = document.getElementById('saveStatus'); if (el) el.innerText = text; }
         function saveData() {
             localStorage.setItem('travelAccountingApp', JSON.stringify(appData));
             if (currentUser) setSavedLedgerIdForUser(appData.currentLedgerId || null);
-            if(isFirebaseConnected) {
-                lastLocalSaveAt = Date.now();
-                // 去掉 undefined，避免 Firebase 整筆寫入被拒；寫入失敗要顯示，不可靜默
-                const payload = JSON.parse(JSON.stringify({
-                    ledgers: appData.ledgers,
-                    expenses: appData.expenses || [],
-                    updatedAt: lastLocalSaveAt
-                }));
-                db.ref('travel_data').update(payload).catch(e => {
-                    console.error(e);
-                    showToast('❌ 雲端寫入失敗，資料僅存在本機：' + (e && e.message ? e.message : e));
-                });
+            lastLocalSaveAt = Date.now();
+            setPendingSyncAt(lastLocalSaveAt);
+            setSaveStatus('● 未儲存');
+            if (isFirebaseConnected) {
+                // 防抖：連續修改合併成一次雲端寫入；未上傳標記已先寫入本機，不怕關頁面
+                clearTimeout(saveDebounceTimer);
+                const saveAt = lastLocalSaveAt;
+                saveDebounceTimer = setTimeout(() => pushPendingToFirebase(saveAt), 800);
+            } else {
+                setSaveStatus('● 離線待上傳');
+                showToast('目前離線，修改已存本機，連線後會自動上傳');
             }
+        }
+        // 重新連線後先比對雲端版本，再決定上傳本機修改或保留雲端較新資料
+        function flushPendingSync() {
+            const pendingAt = getPendingSyncAt();
+            if (!pendingAt) return;
+            db.ref('travel_data/updatedAt').once('value').then(snap => {
+                const decision = decidePendingSync(snap.val(), pendingAt);
+                if (decision === 'echo') setPendingSyncAt(0);
+                else if (decision === 'push') pushPendingToFirebase(pendingAt);
+                else if (decision === 'conflict' && !pendingConflictWarned) {
+                    pendingConflictWarned = true;
+                    showToast('⚠️ 雲端有較新的資料，本機離線修改尚未上傳，也未覆蓋雲端');
+                }
+            }).catch(e => console.error(e));
         }
         
         // ★ 修改：只比對共用資料（不含 currentLedgerId）
@@ -1171,6 +1303,7 @@
                     statusEl.innerHTML = '<i class="fas fa-check-circle"></i>';
                     statusEl.classList.remove('bg-red-100','text-red-600');
                     statusEl.classList.add('bg-green-100','text-green-600');
+                    flushPendingSync();
                 } else {
                     isFirebaseConnected = false;
                     statusEl.innerHTML = '<i class="fas fa-exclamation-triangle"></i> <span>離線模式</span>';
@@ -1183,6 +1316,18 @@
             db.ref('travel_data').on('value', (snap) => {
                 if (snap.val()) {
                     const remote = snap.val();
+                    // 本機有未上傳修改時，先比版本：雲端較舊就上傳本機，雲端較新就不覆蓋任一邊
+                    const pendingAt = getPendingSyncAt();
+                    const pendingDecision = decidePendingSync(remote.updatedAt, pendingAt);
+                    if (pendingDecision === 'echo') setPendingSyncAt(0);
+                    else if (pendingDecision === 'push') { if (isFirebaseConnected) pushPendingToFirebase(pendingAt); return; }
+                    else if (pendingDecision === 'conflict') {
+                        if (!pendingConflictWarned) {
+                            pendingConflictWarned = true;
+                            showToast('⚠️ 雲端有較新的資料，本機離線修改尚未上傳，也未覆蓋雲端');
+                        }
+                        return;
+                    }
                     // 比本機剛寫入還舊的雲端回音不要覆蓋本機（避免新增的區域被舊資料洗掉）
                     if (remote.updatedAt && lastLocalSaveAt && remote.updatedAt < lastLocalSaveAt) return;
                     const remoteLedgers = normalizeLedgers(remote.ledgers);
@@ -1277,6 +1422,7 @@
             autoLedgerPending = true;
             ensureAutoLedgerSelection();
 
+            updateAdminVerifyBar();
             updateUI();
             showToast(`歡迎, ${name}`);
         }
@@ -2285,24 +2431,62 @@ function addMainCat() { let val = document.getElementById('newMainCatInput')?.va
             showToast('記錄已儲存');
         }
         
+        const EXPENSE_PAGE_SIZE = 50;
+        let expenseRenderState = { items: [], shown: 0, observer: null };
+        function getFilteredExpenses() {
+            let exps = (appData.expenses||[]).filter(e=>sameLedgerId(e.ledgerId, appData.currentLedgerId));
+            const kw = (document.getElementById('expenseSearchInput')?.value || '').trim().toLowerCase();
+            const month = document.getElementById('expenseMonthInput')?.value || '';
+            if (month) exps = exps.filter(e => String(e.date || '').startsWith(month));
+            if (kw) exps = exps.filter(e => [e.description, e.payer, e.location?.cityName, e.location?.districtName, e.category?.mainName, e.category?.subName].filter(Boolean).join(' ').toLowerCase().includes(kw));
+            exps.sort((a,b)=>new Date(`${b.date} ${b.time}`)-new Date(`${a.date} ${a.time}`));
+            return exps;
+        }
+        function expenseCardHtml(e, canEdit) {
+            const categoryName = e.category?.mainName || '未知';
+            const subName = e.category?.subName || '';
+            const displayCat = subName ? `${categoryName} · ${subName}` : categoryName;
+            const locationName = e.location?.cityName || '未知';
+            const splitters = Array.isArray(e.splitters) ? e.splitters : [];
+            const totalSplitters = splitters.length;
+            const settledCount = e.splitterSettled ? Object.values(e.splitterSettled).filter(v=>v===true).length : 0;
+            const progressBadge = !e.isTreat ? `<span class="text-xs ml-2 ${settledCount===totalSplitters ? 'text-green-600' : 'text-amber-500'}">(${settledCount}/${totalSplitters} 人已付款)</span>` : '';
+            const editButton = canEdit ? `<button data-action="edit" data-id="${escapeHtml(String(e.id))}" class="text-slate-400 hover:text-blue-500"><i class="fas fa-pen"></i></button>` : '';
+            const deleteButton = canEdit ? `<button data-action="delete" data-id="${escapeHtml(String(e.id))}" class="text-slate-400 hover:text-red-500"><i class="fas fa-trash-alt"></i></button>` : '';
+            const amount = Number(e.amount) || 0;
+            return `<div class="expense-card bg-white border rounded-xl p-4 shadow-sm card-hover"><div class="flex justify-between"><div><div class="font-bold">${escapeHtml(e.description || '')}</div><div class="text-xs text-slate-500">${escapeHtml(e.date || '')} | ${escapeHtml(locationName)} | ${escapeHtml(displayCat)}</div></div><div class="text-xl font-bold ${e.isTreat?'text-pink-500':'text-slate-800'}">$${amount.toFixed(0)}</div></div><div class="flex justify-between items-center mt-2"><div class="text-xs"><span class="font-bold">${escapeHtml(e.payer || '')}</span> 付款 | ${totalSplitters}人分攤 ${progressBadge}</div><div class="flex gap-2">${editButton}${deleteButton}</div></div></div>`;
+        }
+        function renderExpenseBatch() {
+            const list = document.getElementById('expenseList');
+            const footer = document.getElementById('expenseListFooter');
+            const canEdit = canEditCurrentLedger();
+            const next = expenseRenderState.items.slice(expenseRenderState.shown, expenseRenderState.shown + EXPENSE_PAGE_SIZE);
+            const sentinel = document.getElementById('expenseSentinel');
+            const html = next.map(e => expenseCardHtml(e, canEdit)).join('');
+            if (sentinel) sentinel.insertAdjacentHTML('beforebegin', html); else list.insertAdjacentHTML('beforeend', html);
+            expenseRenderState.shown += next.length;
+            const total = expenseRenderState.items.length;
+            if (footer) footer.innerText = expenseRenderState.shown >= total ? `已顯示全部 ${total} 筆` : `已顯示 ${expenseRenderState.shown} / ${total} 筆，往下捲動自動載入…`;
+            if (expenseRenderState.shown >= total && expenseRenderState.observer) expenseRenderState.observer.disconnect();
+        }
         function renderExpenseList() {
             const list = document.getElementById('expenseList');
-            const exps = (appData.expenses||[]).filter(e=>e.ledgerId===appData.currentLedgerId);
-            const canEdit = canEditCurrentLedger();
-            if(!exps.length) { list.innerHTML='<div class="text-center py-12 text-slate-400">尚無支出記錄</div>'; return; }
-            exps.sort((a,b)=>new Date(`${b.date} ${b.time}`)-new Date(`${a.date} ${a.time}`));
-            list.innerHTML = exps.map(e => {
-                const categoryName = e.category?.mainName || '未知';
-                const subName = e.category?.subName || '';
-                const displayCat = subName ? `${categoryName} · ${subName}` : categoryName;
-                const locationName = e.location?.cityName || '未知';
-                const totalSplitters = e.splitters.length;
-                const settledCount = e.splitterSettled ? Object.values(e.splitterSettled).filter(v=>v===true).length : 0;
-                const progressBadge = !e.isTreat ? `<span class="text-xs ml-2 ${settledCount===totalSplitters ? 'text-green-600' : 'text-amber-500'}">(${settledCount}/${totalSplitters} 人已付款)</span>` : '';
-                const editButton = canEdit ? `<button onclick="openExpenseModal('${e.id}')" class="text-slate-400 hover:text-blue-500"><i class="fas fa-pen"></i></button>` : '';
-                const deleteButton = canEdit ? `<button onclick="deleteExpense('${e.id}')" class="text-slate-400 hover:text-red-500"><i class="fas fa-trash-alt"></i></button>` : '';
-                return `<div class="bg-white border rounded-xl p-4 shadow-sm card-hover"><div class="flex justify-between"><div><div class="font-bold">${escapeHtml(e.description || '')}</div><div class="text-xs text-slate-500">${e.date || ''} | ${escapeHtml(locationName)} | ${escapeHtml(displayCat)}</div></div><div class="text-xl font-bold ${e.isTreat?'text-pink-500':'text-slate-800'}">$${e.amount.toFixed(0)}</div></div><div class="flex justify-between items-center mt-2"><div class="text-xs"><span class="font-bold">${escapeHtml(e.payer)}</span> 付款 | ${e.splitters.length}人分攤 ${progressBadge}</div><div class="flex gap-2">${editButton}${deleteButton}</div></div></div>`;
-            }).join('');
+            if (expenseRenderState.observer) expenseRenderState.observer.disconnect();
+            expenseRenderState = { items: getFilteredExpenses(), shown: 0, observer: null };
+            const footer = document.getElementById('expenseListFooter');
+            if(!expenseRenderState.items.length) { list.innerHTML='<div class="text-center py-12 text-slate-400">尚無支出記錄</div>'; if (footer) footer.innerText=''; return; }
+            list.innerHTML = '<div id="expenseSentinel" class="text-center text-xs text-slate-400 py-2"></div>';
+            list.scrollTop = 0;
+            renderExpenseBatch();
+            const sentinel = document.getElementById('expenseSentinel');
+            if (window.IntersectionObserver && sentinel) {
+                expenseRenderState.observer = new IntersectionObserver((entries) => {
+                    if (entries.some(en => en.isIntersecting) && expenseRenderState.shown < expenseRenderState.items.length) renderExpenseBatch();
+                }, { root: list, rootMargin: '400px' });
+                expenseRenderState.observer.observe(sentinel);
+            } else if (sentinel) {
+                sentinel.innerHTML = '<button class="border rounded-lg px-4 py-2" onclick="renderExpenseBatch()">載入更多</button>';
+            }
         }
         function deleteExpense(id) {
             const ledger = appData.ledgers.find(l=>l.id===appData.currentLedgerId);
@@ -2325,12 +2509,12 @@ function addMainCat() { let val = document.getElementById('newMainCatInput')?.va
             const exps = (appData.expenses||[]).filter(e=>e.ledgerId===appData.currentLedgerId);
             let waived=0, settledSum=0, outstandingSum=0;
             exps.forEach(e=>{
-                if(e.isTreat) waived+=e.amount;
+                if(e.isTreat) waived+=(Number(e.amount)||0);
                 else if(e.splitterSettled) {
                     const allSettled = Object.values(e.splitterSettled).every(v=>v===true);
-                    if(allSettled) settledSum += e.amount;
-                    else outstandingSum += e.amount;
-                } else outstandingSum += e.amount;
+                    if(allSettled) settledSum += (Number(e.amount)||0);
+                    else outstandingSum += (Number(e.amount)||0);
+                } else outstandingSum += (Number(e.amount)||0);
             });
             document.getElementById('statWaived').innerText = waived.toFixed(0);
             document.getElementById('statSettled').innerText = settledSum.toFixed(0);
@@ -2416,6 +2600,16 @@ function addMainCat() { let val = document.getElementById('newMainCatInput')?.va
             updateAdminControls();
         }
 
+        const lazyScripts = {};
+        function loadScriptOnce(src) {
+            if (lazyScripts[src]) return lazyScripts[src];
+            lazyScripts[src] = new Promise((resolve, reject) => {
+                const el = document.createElement('script'); el.src = src;
+                el.onload = resolve; el.onerror = () => reject(new Error('載入失敗：' + src));
+                document.head.appendChild(el);
+            });
+            return lazyScripts[src];
+        }
         function showToast(msg) {
             const toast = document.getElementById('toast');
             if (!toast) return;
@@ -2424,7 +2618,7 @@ function addMainCat() { let val = document.getElementById('newMainCatInput')?.va
             toast.style.opacity = '1';
             setTimeout(() => toast.classList.add('hidden'), 3000);
         }
-        function escapeHtml(str) { if(!str) return ''; return str.replace(/[&<>]/g, function(m){if(m==='&') return '&amp;'; if(m==='<') return '&lt;'; if(m==='>') return '&gt;'; return m;}); }
+        function escapeHtml(str) { if(str==null) return ''; return String(str).replace(/[&<>"']/g, function(m){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m];}); }
 
         function getCurrentLedger() { return appData.ledgers.find(l => l.id === appData.currentLedgerId); }
         function canModifyLedger() {
@@ -2456,10 +2650,10 @@ function addMainCat() { let val = document.getElementById('newMainCatInput')?.va
         function parseCityAndDistrict(inputStr, ledger) {
             if (!inputStr) return null; inputStr = inputStr.trim(); const spaceParts = inputStr.split(/\s+/); if (spaceParts.length >= 2) { const cityCandidate = spaceParts[0]; const cityId = findCityIdByName(cityCandidate, ledger); if (cityId) { const districtCandidate = spaceParts[1]; const districts = ledger.locations?.districts?.[cityId] || []; if (districts.some(d => d.name === districtCandidate)) { const remainder = spaceParts.slice(2).join(' '); return { city: cityCandidate, district: districtCandidate, remainder }; } } } const cities = ledger.locations?.cities || []; const sortedCities = [...cities].sort((a,b) => b.name.length - a.name.length); for (let city of sortedCities) { if (inputStr.startsWith(city.name)) { const afterCity = inputStr.substring(city.name.length); if (afterCity === "") return { city: city.name, district: null, remainder: "" }; const districts = ledger.locations?.districts?.[city.id] || []; for (let district of districts) { if (afterCity.startsWith(district.name)) { const remainder = afterCity.substring(district.name.length); return { city: city.name, district: district.name, remainder }; } } return { city: city.name, district: null, remainder: afterCity }; } } return null;
         }
-        function addCityByVoice(cityName) { if(!canModifyLedger()) return false; const ledger = getCurrentLedger(); if((ledger.locations?.cities || []).some(c => c.name === cityName)) { alert(`⚠️ 城市「${cityName}」已存在`); return false; } const newId = Date.now().toString(); if(!ledger.locations) ledger.locations = { cities: [], districts: {} }; if(!ledger.locations.cities) ledger.locations.cities = []; ledger.locations.cities.push({ id: newId, name: cityName }); if(!ledger.locations.districts) ledger.locations.districts = {}; ledger.locations.districts[newId] = []; saveData(); updateUI(); alert(`✅ 已新增城市「${cityName}」`); return true; }
-        function addRegionByVoice(rawInput) { if(!canModifyLedger()) return false; const ledger = getCurrentLedger(); if (!ledger.locations) ledger.locations = { cities: [], districts: {} }; if (!ledger.locations.districts) ledger.locations.districts = {}; let cityName = null, districtName = null; const trimmed = rawInput.trim(); const parts = trimmed.split(/\s+/); if (parts.length >= 2 && findCityIdByName(parts[0], ledger)) { cityName = parts[0]; districtName = parts.slice(1).join(''); } if (!cityName) { const cities = ledger.locations.cities || []; const sortedCities = [...cities].sort((a,b) => b.name.length - a.name.length); for (let city of sortedCities) { if (trimmed.startsWith(city.name)) { cityName = city.name; districtName = trimmed.slice(city.name.length); break; } } } if (!cityName || !districtName) { alert(`❌ 無法從「${rawInput}」解析城市與區域`); return false; } const cityId = findCityIdByName(cityName, ledger); if (!cityId) { alert(`❌ 城市「${cityName}」不存在，請先「增加城市 ${cityName}」`); return false; } if (!ledger.locations.districts[cityId]) ledger.locations.districts[cityId] = []; if (ledger.locations.districts[cityId].some(d => d.name === districtName)) { alert(`⚠️ 區域「${districtName}」已在城市「${cityName}」中`); return false; } ledger.locations.districts[cityId].push({ id: Date.now().toString(), name: districtName }); saveData(); updateUI(); alert(`✅ 已新增區域「${cityName} / ${districtName}」`); return true; }
-        function addMainCatByVoice(mainName) { if(!canModifyLedger()) return false; const ledger = getCurrentLedger(); if((ledger.categories?.main || []).some(m => m.name === mainName)) { alert(`⚠️ 主科目「${mainName}」已存在`); return false; } const newId = Date.now().toString(); if(!ledger.categories) ledger.categories = { main: [], sub: {} }; if(!ledger.categories.main) ledger.categories.main = []; ledger.categories.main.push({ id: newId, name: mainName }); if(!ledger.categories.sub) ledger.categories.sub = {}; ledger.categories.sub[newId] = []; saveData(); updateUI(); alert(`✅ 已新增主科目「${mainName}」`); return true; }
-        function addSubCatByVoice(rawInput) { if(!canModifyLedger()) return false; const ledger = getCurrentLedger(); let mainName, subName; const parts = rawInput.split(/\s+/); if (parts.length >= 2) { mainName = parts[0]; subName = parts.slice(1).join(''); } else { const mains = ledger.categories?.main || []; const sortedMains = [...mains].sort((a,b)=>b.name.length - a.name.length); for(let m of sortedMains) { if(rawInput.startsWith(m.name)) { mainName = m.name; subName = rawInput.substring(m.name.length); break; } } if(!mainName) { alert(`❌ 無法解析主科目`); return false; } } if(!mainName || !subName) { alert(`❌ 格式錯誤，請輸入「增加次要科目主科目次要科目」`); return false; } const mainId = findMainCatIdByName(mainName, ledger); if(!mainId) { alert(`❌ 主科目「${mainName}」不存在`); return false; } const subs = ledger.categories.sub?.[mainId] || []; if(subs.some(s => s.name === subName)) { alert(`⚠️ 次要科目「${subName}」已存在`); return false; } if(!ledger.categories.sub) ledger.categories.sub = {}; if(!Array.isArray(ledger.categories.sub[mainId])) ledger.categories.sub[mainId] = []; ledger.categories.sub[mainId].push({ id: Date.now().toString(), name: subName }); saveData(); updateUI(); alert(`✅ 已新增次要科目「${mainName} -> ${subName}」`); return true; }
+        function addCityByVoice(cityName) { if(!canModifyLedger()) return false; const ledger = getCurrentLedger(); if((ledger.locations?.cities || []).some(c => c.name === cityName)) { showToast(`⚠️ 城市「${cityName}」已存在`); return false; } const newId = Date.now().toString(); if(!ledger.locations) ledger.locations = { cities: [], districts: {} }; if(!ledger.locations.cities) ledger.locations.cities = []; ledger.locations.cities.push({ id: newId, name: cityName }); if(!ledger.locations.districts) ledger.locations.districts = {}; ledger.locations.districts[newId] = []; saveData(); updateUI(); showToast(`✅ 已新增城市「${cityName}」`); return true; }
+        function addRegionByVoice(rawInput) { if(!canModifyLedger()) return false; const ledger = getCurrentLedger(); if (!ledger.locations) ledger.locations = { cities: [], districts: {} }; if (!ledger.locations.districts) ledger.locations.districts = {}; let cityName = null, districtName = null; const trimmed = rawInput.trim(); const parts = trimmed.split(/\s+/); if (parts.length >= 2 && findCityIdByName(parts[0], ledger)) { cityName = parts[0]; districtName = parts.slice(1).join(''); } if (!cityName) { const cities = ledger.locations.cities || []; const sortedCities = [...cities].sort((a,b) => b.name.length - a.name.length); for (let city of sortedCities) { if (trimmed.startsWith(city.name)) { cityName = city.name; districtName = trimmed.slice(city.name.length); break; } } } if (!cityName || !districtName) { alert(`❌ 無法從「${rawInput}」解析城市與區域`); return false; } const cityId = findCityIdByName(cityName, ledger); if (!cityId) { alert(`❌ 城市「${cityName}」不存在，請先「增加城市 ${cityName}」`); return false; } if (!ledger.locations.districts[cityId]) ledger.locations.districts[cityId] = []; if (ledger.locations.districts[cityId].some(d => d.name === districtName)) { showToast(`⚠️ 區域「${districtName}」已在城市「${cityName}」中`); return false; } ledger.locations.districts[cityId].push({ id: Date.now().toString(), name: districtName }); saveData(); updateUI(); showToast(`✅ 已新增區域「${cityName} / ${districtName}」`); return true; }
+        function addMainCatByVoice(mainName) { if(!canModifyLedger()) return false; const ledger = getCurrentLedger(); if((ledger.categories?.main || []).some(m => m.name === mainName)) { showToast(`⚠️ 主科目「${mainName}」已存在`); return false; } const newId = Date.now().toString(); if(!ledger.categories) ledger.categories = { main: [], sub: {} }; if(!ledger.categories.main) ledger.categories.main = []; ledger.categories.main.push({ id: newId, name: mainName }); if(!ledger.categories.sub) ledger.categories.sub = {}; ledger.categories.sub[newId] = []; saveData(); updateUI(); showToast(`✅ 已新增主科目「${mainName}」`); return true; }
+        function addSubCatByVoice(rawInput) { if(!canModifyLedger()) return false; const ledger = getCurrentLedger(); let mainName, subName; const parts = rawInput.split(/\s+/); if (parts.length >= 2) { mainName = parts[0]; subName = parts.slice(1).join(''); } else { const mains = ledger.categories?.main || []; const sortedMains = [...mains].sort((a,b)=>b.name.length - a.name.length); for(let m of sortedMains) { if(rawInput.startsWith(m.name)) { mainName = m.name; subName = rawInput.substring(m.name.length); break; } } if(!mainName) { alert(`❌ 無法解析主科目`); return false; } } if(!mainName || !subName) { alert(`❌ 格式錯誤，請輸入「增加次要科目主科目次要科目」`); return false; } const mainId = findMainCatIdByName(mainName, ledger); if(!mainId) { alert(`❌ 主科目「${mainName}」不存在`); return false; } const subs = ledger.categories.sub?.[mainId] || []; if(subs.some(s => s.name === subName)) { showToast(`⚠️ 次要科目「${subName}」已存在`); return false; } if(!ledger.categories.sub) ledger.categories.sub = {}; if(!Array.isArray(ledger.categories.sub[mainId])) ledger.categories.sub[mainId] = []; ledger.categories.sub[mainId].push({ id: Date.now().toString(), name: subName }); saveData(); updateUI(); showToast(`✅ 已新增次要科目「${mainName} -> ${subName}」`); return true; }
         function openExpenseWithPrefill(prefill) {
             if(!appData.currentLedgerId) { alert('❌ 請先選擇帳冊'); return; }
             const ledger = getCurrentLedger();
@@ -2472,7 +2666,7 @@ function addMainCat() { let val = document.getElementById('newMainCatInput')?.va
                     if(prefill.destinationVal) { document.getElementById('expenseDestination').value = prefill.destinationVal; document.getElementById('destinationWrapper').classList.remove('hidden'); }
                     if(prefill.description) document.getElementById('expenseDescription').value = prefill.description;
                     document.getElementById('expenseAmount').dispatchEvent(new Event('input'));
-                    alert(`📝 已開啟記帳表單，請填寫金額後儲存`);
+                    showToast(`📝 已開啟記帳表單，請填寫金額後儲存`);
                 } catch(e) { console.warn(e); alert('預填表單時出錯，請手動選擇'); }
             }, 300);
         }
@@ -2596,7 +2790,7 @@ function addMainCat() { let val = document.getElementById('newMainCatInput')?.va
             }
             const subCatsList = ledger.categories?.sub?.[mainCat.id] || [];
             if (subCatsList.length === 0) {
-                alert(`⚠️ 主科目「${mainCatName}」下沒有任何次要科目，請先增加次要科目後再使用語音。`);
+                showToast(`⚠️ 主科目「${mainCatName}」下沒有任何次要科目，請先增加次要科目後再使用語音。`);
                 return false;
             }
             let subtype = null;
@@ -2746,7 +2940,7 @@ function addMainCat() { let val = document.getElementById('newMainCatInput')?.va
 
         function setupEvents() {
             document.getElementById('userForm').onsubmit = handleUserLogin;
-            document.getElementById('switchUserBtn').onclick = () => { localStorage.removeItem('travelAccountingUser'); currentUser = null; appData.currentLedgerId = null; updateUI(); showUserModal(); showToast('已切換使用者'); };
+            document.getElementById('switchUserBtn').onclick = () => { localStorage.removeItem('travelAccountingUser'); currentUser = null; adminVerified = false; if (auth) auth.signOut().catch(()=>{}); updateAdminVerifyBar(); appData.currentLedgerId = null; updateUI(); showUserModal(); showToast('已切換使用者'); };
             document.getElementById('userBtn').onclick = () => showUserModal();
             document.getElementById('viewStatsBtn').onclick = () => { if(!appData.currentLedgerId) return showToast('請先選擇帳冊'); window.location.href = `view.html?ledgerId=${appData.currentLedgerId}`; };
             document.getElementById('addExpenseBtn').onclick = () => openExpenseModal();
@@ -2792,8 +2986,23 @@ function addMainCat() { let val = document.getElementById('newMainCatInput')?.va
                 };
             });
             
-            document.getElementById('aboutBtn').onclick = () => { const modal=document.getElementById('aboutModal'); modal.style.display='block'; const url=window.location.href; const container=document.getElementById('qrcodeContainer'); container.innerHTML=''; try{ const qr=qrcode(0,'M'); qr.addData(url); qr.make(); const canvas=document.createElement('canvas'); const size=qr.getModuleCount()*5; canvas.width=size; canvas.height=size; const ctx=canvas.getContext('2d'); for(let r=0;r<qr.getModuleCount();r++) for(let c=0;c<qr.getModuleCount();c++){ ctx.fillStyle=qr.isDark(r,c)?'#000':'#fff'; ctx.fillRect(c*5,r*5,5,5); } container.appendChild(canvas); }catch(e){ container.innerHTML='QR Code 生成失敗'; } };
+            document.getElementById('aboutBtn').onclick = async () => { const modal=document.getElementById('aboutModal'); modal.style.display='block'; const url=window.location.href; const container=document.getElementById('qrcodeContainer'); container.innerHTML='QR Code 載入中…'; try{ await loadScriptOnce('https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js'); container.innerHTML=''; const qr=qrcode(0,'M'); qr.addData(url); qr.make(); const canvas=document.createElement('canvas'); const size=qr.getModuleCount()*5; canvas.width=size; canvas.height=size; const ctx=canvas.getContext('2d'); for(let r=0;r<qr.getModuleCount();r++) for(let c=0;c<qr.getModuleCount();c++){ ctx.fillStyle=qr.isDark(r,c)?'#000':'#fff'; ctx.fillRect(c*5,r*5,5,5); } container.appendChild(canvas); }catch(e){ container.innerHTML='QR Code 生成失敗：' + escapeHtml(e.message || e); } };
             document.getElementById('voiceInputBtn').onclick = showVoiceModal;
+            document.getElementById('adminVerifyBtn').onclick = verifyAdminWithGoogle;
+            document.getElementById('expenseList').addEventListener('click', (e) => {
+                const btn = e.target.closest('[data-action]'); if (!btn) return;
+                if (btn.dataset.action === 'edit') openExpenseModal(btn.dataset.id);
+                else if (btn.dataset.action === 'delete') deleteExpense(btn.dataset.id);
+            });
+            let searchTimer = null;
+            document.getElementById('expenseSearchInput').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(renderExpenseList, 250); });
+            document.getElementById('expenseMonthInput').addEventListener('change', renderExpenseList);
+            document.getElementById('expenseFilterClearBtn').onclick = () => { document.getElementById('expenseSearchInput').value=''; document.getElementById('expenseMonthInput').value=''; renderExpenseList(); };
+            const backBtn = document.getElementById('backToTopBtn');
+            const toggleBackBtn = () => { const list = document.getElementById('expenseList'); backBtn.classList.toggle('show', window.scrollY > 240 || (list && list.scrollTop > 240)); };
+            window.addEventListener('scroll', toggleBackBtn, { passive: true });
+            document.getElementById('expenseList').addEventListener('scroll', toggleBackBtn, { passive: true });
+            backBtn.onclick = () => { window.scrollTo({ top: 0, behavior: 'smooth' }); const list = document.getElementById('expenseList'); if (list) list.scrollTo({ top: 0, behavior: 'smooth' }); };
             setupVoiceEvents();
         }
         
@@ -2802,10 +3011,12 @@ function addMainCat() { let val = document.getElementById('newMainCatInput')?.va
         loadLocalData();
         loadManualCityStore();   // ★ 載入手動指定城市設定
         initUserSystem();
+        initAdminAuth();
         setupFirebaseSync();
         setupEvents();
         checkUrlParams();
         updateUI();
+        updateAdminVerifyBar();
         
         // ★ 移除頁面載入時的主動定位請求：改為在使用者「開啟語音輸入彈窗」時才請求，
         //    避免每次進入頁面都跳出「允許偵測位置」的提示。

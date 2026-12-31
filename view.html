@@ -5,12 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>旅遊收支統計報表</title>
     <script src="https://cdn.tailwindcss.com"></script>
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-database-compat.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
     <style>
         body { font-family: 'Noto Sans TC', sans-serif; background-color: #f3f4f6; }
         .chart-container { height: 250px; width: 100%; }
@@ -29,6 +27,10 @@
             <button id="backToMainBtn" class="bg-slate-100 px-4 py-2 rounded-lg hover:bg-slate-200 transition"><i class="fas fa-arrow-left"></i> 返回主程式</button>
         </div>
     </nav>
+    <div id="adminVerifyBar" style="display:none" class="bg-amber-50 border-b border-amber-200 px-4 py-2 text-sm text-amber-800 flex flex-wrap items-center justify-center gap-3">
+        <span>🔐 您以管理者 Email 登入，管理者權限需先通過 Google 檢核（僅限 jumper.hsu@gmail.com）。未檢核前以一般成員身分檢視。</span>
+        <button id="adminVerifyBtn" class="bg-amber-500 text-white px-4 py-1.5 rounded-lg font-medium">Google 檢核</button>
+    </div>
     <main class="container mx-auto px-4 py-6 max-w-7xl" id="pdf-export-area">
         <!-- 篩選條件區塊 -->
         <div class="bg-white rounded-xl shadow-sm p-5 mb-6">
@@ -106,6 +108,8 @@
         };
         firebase.initializeApp(firebaseConfig);
         const db = firebase.database();
+        const auth = (typeof firebase.auth === 'function') ? firebase.auth() : null;
+        let adminVerified = false; // 管理者必須通過 Google 檢核且 email 符合才為 true
         let appData = { ledgers: [], expenses: [] };
         let currentLedgerId = null, currentUser = null, charts = {};
 
@@ -193,6 +197,35 @@
             return exp;
         }
 
+        // Firebase 會把陣列存成物件、空陣列/空物件直接丟掉，讀回來要還原成陣列（與 index.html v20261229.009 相同）
+        function toArray(v) {
+            if (Array.isArray(v)) return v;
+            if (v && typeof v === 'object') return Object.keys(v).sort((a,b)=>Number(a)-Number(b)).map(k => v[k]);
+            return [];
+        }
+        function normalizeLedgers(ledgers) {
+            return toArray(ledgers).map(l => {
+                if (!l || typeof l !== 'object') return l;
+                l.members = toArray(l.members);
+                if (!l.categories) l.categories = { main: [], sub: {} };
+                l.categories.main = toArray(l.categories.main);
+                if (!l.categories.sub || typeof l.categories.sub !== 'object') l.categories.sub = {};
+                Object.keys(l.categories.sub).forEach(k => { l.categories.sub[k] = toArray(l.categories.sub[k]); });
+                if (!l.locations) l.locations = { cities: [], districts: {} };
+                l.locations.cities = toArray(l.locations.cities);
+                if (!l.locations.districts || typeof l.locations.districts !== 'object') l.locations.districts = {};
+                Object.keys(l.locations.districts).forEach(k => { l.locations.districts[k] = toArray(l.locations.districts[k]); });
+                return l;
+            });
+        }
+        function normalizeExpenses(expenses) {
+            return toArray(expenses).map(e => {
+                // 只還原 splitters 陣列；splitterSettled 缺失時留給 upgradeOldExpense 由舊 isSettled 轉換，不可先填空物件擋住轉換
+                if (e && typeof e === 'object') e.splitters = toArray(e.splitters);
+                return e;
+            });
+        }
+
         function init() {
             const urlParams = new URLSearchParams(window.location.search);
             currentLedgerId = urlParams.get('ledgerId');
@@ -203,8 +236,8 @@
                 if(snap.val()) {
                     const remote = snap.val();
                     appData = {
-                        ledgers: Array.isArray(remote.ledgers) ? remote.ledgers : [],
-                        expenses: (Array.isArray(remote.expenses) ? remote.expenses : []).map(upgradeOldExpense)
+                        ledgers: normalizeLedgers(remote.ledgers),
+                        expenses: normalizeExpenses(remote.expenses).map(upgradeOldExpense)
                     };
                     checkPermissionAndRender();
                 } else showAuthError();
@@ -231,13 +264,22 @@
         function checkPermissionAndRender() {
             const ledger = appData.ledgers?.find(l => sameLedgerId(l.id, currentLedgerId));
             if(!ledger) { showAuthError(); return; }
-            // 管理員 Email，或成員以姓名 / Email / 手機號任一方式登入皆可檢視（與 index.html 一致）
-            const isAdmin = identifiersMatch(currentUser.email, APP_ADMIN_EMAIL);
+            // 管理者：Email 符合且通過 Google 檢核才算；成員以姓名 / Email / 手機號登入照舊可檢視
+            const claimsAdmin = identifiersMatch(currentUser.email, APP_ADMIN_EMAIL);
+            const isAdmin = claimsAdmin && adminVerified;
             const isMember = isAdmin || (ledger.members || []).some(m =>
                 (m.name && currentUser.name && m.name === currentUser.name) ||
                 identifiersMatch(m.email, currentUser.email) ||
                 identifiersMatch(m.phone, currentUser.email));
-            if(!isMember) { showAuthError(); return; }
+            updateAdminVerifyBar(claimsAdmin);
+            if(!isMember) {
+                if (claimsAdmin && !adminVerified) {
+                    // 冒用管理者 Email 但非成員：不給檢視，先完成 Google 檢核
+                    document.getElementById('queryResults').innerHTML = '<div class="bg-white rounded-xl p-8 text-center text-slate-600">管理者身分需先通過上方 Google 檢核，檢核通過後自動載入。</div>';
+                    return;
+                }
+                showAuthError(); return;
+            }
             initFilterOptions(ledger);
             applyFiltersAndRender();
             setupEvents(ledger);
@@ -245,6 +287,54 @@
 
         function showAuthError() { document.body.innerHTML = '<div class="container mx-auto p-8 text-center">無權限</div>'; }
         function showToast(msg) { const t=document.getElementById('toast'); t.innerText=msg; t.classList.remove('hidden'); setTimeout(()=>t.classList.add('hidden'),2500); }
+        function updateAdminVerifyBar(claimsAdmin) {
+            const bar = document.getElementById('adminVerifyBar');
+            if (bar) bar.style.display = (claimsAdmin && !adminVerified) ? 'flex' : 'none';
+        }
+        async function verifyAdminWithGoogle() {
+            if (!auth) { showToast('❌ 登入模組載入失敗，無法檢核管理者'); return; }
+            const provider = new firebase.auth.GoogleAuthProvider();
+            provider.setCustomParameters({ prompt: 'select_account' });
+            try {
+                const result = await auth.signInWithPopup(provider);
+                const email = result && result.user && result.user.email;
+                if (identifiersMatch(email, APP_ADMIN_EMAIL)) { adminVerified = true; showToast('✅ 管理者檢核通過'); }
+                else {
+                    adminVerified = false;
+                    showToast('❌ Google 帳號不是管理者 Email，未給予管理權限；可以一般成員身分繼續檢視');
+                    try { await auth.signOut(); } catch(e) {}
+                }
+            } catch(e) {
+                if (e && (e.code === 'auth/popup-blocked' || e.code === 'auth/cancelled-popup-request')) {
+                    try { await auth.signInWithRedirect(provider); return; } catch(e2) { showToast('❌ Google 檢核失敗：' + (e2.message || e2)); }
+                } else if (e && e.code === 'auth/popup-closed-by-user') showToast('已取消 Google 檢核');
+                else showToast('❌ Google 檢核失敗：' + ((e && e.message) || e));
+            }
+            updateAdminVerifyBar(identifiersMatch(currentUser && currentUser.email, APP_ADMIN_EMAIL));
+            checkPermissionAndRender();
+        }
+        function initAdminAuth() {
+            const btn = document.getElementById('adminVerifyBtn');
+            if (btn) btn.onclick = verifyAdminWithGoogle;
+            if (!auth) return;
+            auth.getRedirectResult().catch(e => { if (e) showToast('❌ Google 檢核失敗：' + (e.message || e)); });
+            auth.onAuthStateChanged((fbUser) => {
+                const ok = !!(fbUser && identifiersMatch(fbUser.email, APP_ADMIN_EMAIL));
+                if (fbUser && !ok) { adminVerified = false; showToast('❌ Google 帳號不是管理者 Email，未給予管理權限'); auth.signOut().catch(()=>{}); }
+                else adminVerified = ok;
+                if (appData.ledgers && appData.ledgers.length) checkPermissionAndRender();
+            });
+        }
+        const lazyScripts = {};
+        function loadScriptOnce(src) {
+            if (lazyScripts[src]) return lazyScripts[src];
+            lazyScripts[src] = new Promise((resolve, reject) => {
+                const el = document.createElement('script'); el.src = src;
+                el.onload = resolve; el.onerror = () => reject(new Error('載入失敗：' + src));
+                document.head.appendChild(el);
+            });
+            return lazyScripts[src];
+        }
 
         function initFilterOptions(ledger) {
             const expenses = (appData.expenses||[]).filter(e=>sameLedgerId(e.ledgerId, currentLedgerId));
@@ -267,8 +357,8 @@
         }
 
         function renderStatistics(expenses, sFilter) {
-            const total = expenses.reduce((s,e)=>s+e.amount,0);
-            const treatTotal = expenses.filter(e=>e.isTreat).reduce((s,e)=>s+e.amount,0);
+            const total = expenses.reduce((s,e)=>s+(Number(e.amount)||0),0);
+            const treatTotal = expenses.filter(e=>e.isTreat).reduce((s,e)=>s+(Number(e.amount)||0),0);
             let splitterTotal = 0;
             if(sFilter) splitterTotal = expenses.filter(e=>!e.isTreat).reduce((s,e)=>s + (e.averageAmount||0),0);
             document.getElementById('totalAmount').innerText = total.toFixed(2);
@@ -280,7 +370,7 @@
             const catMap = {};
             expenses.forEach(e => {
                 const catName = e.category?.main?.name || e.category?.mainName || '未分類';
-                catMap[catName] = (catMap[catName] || 0) + e.amount;
+                catMap[catName] = (catMap[catName] || 0) + (Number(e.amount)||0);
             });
             document.getElementById('categoryStats').innerHTML = Object.entries(catMap).map(([n,a])=>`<div class="bg-white px-3 py-2 rounded-lg border"><span class="font-medium">${n}</span><span class="font-bold ml-2 text-blue-600">$${a.toFixed(0)}</span></div>`).join('');
             
@@ -288,7 +378,7 @@
             const cityMap = {};
             expenses.forEach(e => {
                 const cityName = e.location?.city?.name || e.location?.cityName || '未知城市';
-                cityMap[cityName] = (cityMap[cityName] || 0) + e.amount;
+                cityMap[cityName] = (cityMap[cityName] || 0) + (Number(e.amount)||0);
             });
             document.getElementById('cityStats').innerHTML = Object.entries(cityMap).map(([n,a])=>`<div class="bg-white px-3 py-2 rounded-lg border"><span class="font-medium">${n}</span><span class="font-bold ml-2 text-blue-600">$${a.toFixed(0)}</span></div>`).join('');
         }
@@ -298,7 +388,7 @@
             if(selectedSplitter) {
                 const myItems = expenses.filter(e => !e.isTreat && e.splitters.includes(selectedSplitter));
                 if(myItems.length) {
-                    container.innerHTML = myItems.map(e => `<div class="flex justify-between text-sm py-2 px-3 border-b"><span>${e.date} ${e.description}</span><span class="font-bold">$${e.averageAmount.toFixed(0)}</span></div>`).join('');
+                    container.innerHTML = myItems.map(e => `<div class="flex justify-between text-sm py-2 px-3 border-b"><span>${e.date} ${e.description}</span><span class="font-bold">$${(Number(e.averageAmount)||0).toFixed(0)}</span></div>`).join('');
                 } else {
                     container.innerHTML = '<div class="p-4 text-center text-slate-400">無應付項目</div>';
                 }
@@ -312,7 +402,7 @@
             const unsettledMap = {};
             expenses.forEach(exp => {
                 if(!exp.splitterSettled) return;
-                const amountPerPerson = exp.averageAmount || 0;
+                const amountPerPerson = Number(exp.averageAmount) || 0;
                 exp.splitters.forEach(splitter => {
                     if(exp.splitterSettled[splitter] === false) {
                         if(!unsettledMap[splitter]) unsettledMap[splitter] = {};
@@ -372,9 +462,9 @@
                     const canSettle = !isTreat && !isSettled;
                     const checkboxHtml = canSettle ? `<input type="checkbox" class="expense-row-checkbox" data-expense-id="${e.id}" data-splitter="${splitter}" data-payer="${e.payer}" style="transform:scale(1.2); margin-right:8px;">` : '';
                     const statusText = isTreat ? '請客' : (isSettled ? '已付款' : '未付款');
-                    return `<div class="flex justify-between items-center border-b py-2"><div class="flex items-center">${checkboxHtml}<span class="font-medium w-24">${splitter}</span><span class="text-sm">${statusText}</span></div><div class="text-sm">分攤 ${e.averageAmount.toFixed(2)} 元</div></div>`;
+                    return `<div class="flex justify-between items-center border-b py-2"><div class="flex items-center">${checkboxHtml}<span class="font-medium w-24">${splitter}</span><span class="text-sm">${statusText}</span></div><div class="text-sm">分攤 ${(Number(e.averageAmount)||0).toFixed(2)} 元</div></div>`;
                 }).join('');
-                html += `<div class="border rounded-lg p-3 mb-2"><div class="font-bold">${e.description}</div><div class="text-xs text-slate-500">${e.date} | ${catDisplay} | 金主:${e.payer} | 總額:${e.amount.toFixed(0)}</div><div class="mt-2 space-y-1">${splitterRows}</div></div>`;
+                html += `<div class="border rounded-lg p-3 mb-2"><div class="font-bold">${e.description}</div><div class="text-xs text-slate-500">${e.date} | ${catDisplay} | 金主:${e.payer} | 總額:${(Number(e.amount)||0).toFixed(0)}</div><div class="mt-2 space-y-1">${splitterRows}</div></div>`;
             });
             container.innerHTML = html;
             document.querySelectorAll('.expense-row-checkbox').forEach(chk => {
@@ -400,7 +490,7 @@
             checkedItems.forEach(cb => {
                 const expenseId = cb.dataset.expenseId;
                 const splitter = cb.dataset.splitter;
-                const exp = appData.expenses.find(e => e.id === expenseId);
+                const exp = appData.expenses.find(e => String(e.id) === String(expenseId));
                 if(exp && exp.splitterSettled && exp.splitterSettled[splitter] === false) {
                     exp.splitterSettled[splitter] = true;
                     updates.push({expenseId, splitter});
@@ -408,13 +498,37 @@
             });
             if(updates.length === 0) { showToast('無可更新的項目'); return; }
             localStorage.setItem('travelAccountingApp', JSON.stringify(appData));
-            await db.ref('travel_data').set(appData).catch(e=>console.error);
+            // 與 index.html 共用未上傳標記：結清寫入未完成就關頁面，下次開 index 會自動補上傳，不被雲端舊資料蓋掉
+            const settleAt = Date.now();
+            try { localStorage.setItem('travelAccountingPendingSyncAt', String(settleAt)); } catch(e) {}
+            // 用 update 只寫 ledgers/expenses 並帶 updatedAt，不用 set 整包覆蓋（set 會刪掉 index.html 寫的 updatedAt，寫入失敗也不能假裝成功）
+            try {
+                const payload = JSON.parse(JSON.stringify({
+                    ledgers: appData.ledgers,
+                    expenses: appData.expenses || [],
+                    updatedAt: settleAt
+                }));
+                await db.ref('travel_data').update(payload);
+                try {
+                    if (Number(localStorage.getItem('travelAccountingPendingSyncAt')) === settleAt) {
+                        localStorage.removeItem('travelAccountingPendingSyncAt');
+                    }
+                } catch(e) {}
+            } catch(e) {
+                console.error(e);
+                showToast('❌ 雲端寫入失敗，結清狀態已存本機，下次開編輯程式會自動補上傳：' + (e && e.message ? e.message : e));
+                applyFiltersAndRender();
+                updateChartsWithFilter();
+                return;
+            }
             showToast(`已結清 ${updates.length} 筆分攤項目`);
             applyFiltersAndRender();
             updateChartsWithFilter();
         }
 
-        function updateChartsWithFilter() {
+        async function updateChartsWithFilter() {
+            try { await loadScriptOnce('https://cdn.jsdelivr.net/npm/chart.js'); }
+            catch(e) { showToast('❌ 圖表模組載入失敗：' + (e.message || e)); return; }
             const chartPayer = document.getElementById('chartPayerFilter').value;
             const chartSplitter = document.getElementById('chartSplitterFilter').value;
             let expenses = (appData.expenses||[]).filter(e=>sameLedgerId(e.ledgerId, currentLedgerId));
@@ -422,24 +536,28 @@
             if(chartSplitter) expenses = expenses.filter(e=>e.splitters.includes(chartSplitter));
             if(expenses.length===0) return;
             
-            const payerMap = {}; expenses.forEach(e=>payerMap[e.payer]=(payerMap[e.payer]||0)+e.amount);
+            const payerMap = {}; expenses.forEach(e=>payerMap[e.payer]=(payerMap[e.payer]||0)+(Number(e.amount)||0));
             if(charts.payer) charts.payer.destroy();
             charts.payer = new Chart(document.getElementById('payerChart'),{type:'doughnut',data:{labels:Object.keys(payerMap),datasets:[{data:Object.values(payerMap),backgroundColor:['#3b82f6','#ef4444','#10b981','#f59e0b','#8b5cf6']}]}});
             
-            const splitMap = {}; expenses.filter(e=>!e.isTreat).forEach(e=>e.splitters.forEach(s=>splitMap[s]=(splitMap[s]||0)+e.averageAmount));
+            const splitMap = {}; expenses.filter(e=>!e.isTreat).forEach(e=>e.splitters.forEach(s=>splitMap[s]=(splitMap[s]||0)+(Number(e.averageAmount)||0)));
             if(charts.splitter) charts.splitter.destroy();
             charts.splitter = new Chart(document.getElementById('splitterChart'),{type:'bar',data:{labels:Object.keys(splitMap),datasets:[{label:'應付金額',data:Object.values(splitMap),backgroundColor:'#6366f1'}]}});
             
-            const catMap = {}; expenses.forEach(e=>{ const cn=e.category?.main?.name||e.category?.mainName||'未分類'; catMap[cn]=(catMap[cn]||0)+e.amount; });
+            const catMap = {}; expenses.forEach(e=>{ const cn=e.category?.main?.name||e.category?.mainName||'未分類'; catMap[cn]=(catMap[cn]||0)+(Number(e.amount)||0); });
             if(charts.category) charts.category.destroy();
             charts.category = new Chart(document.getElementById('categoryChart'),{type:'doughnut',data:{labels:Object.keys(catMap),datasets:[{data:Object.values(catMap),backgroundColor:['#3b82f6','#ef4444','#10b981','#f59e0b','#8b5cf6']}]}});
             
-            const cityMap = {}; expenses.forEach(e=>{ const cn=e.location?.city?.name||e.location?.cityName||'未知城市'; cityMap[cn]=(cityMap[cn]||0)+e.amount; });
+            const cityMap = {}; expenses.forEach(e=>{ const cn=e.location?.city?.name||e.location?.cityName||'未知城市'; cityMap[cn]=(cityMap[cn]||0)+(Number(e.amount)||0); });
             if(charts.city) charts.city.destroy();
             charts.city = new Chart(document.getElementById('cityChart'),{type:'doughnut',data:{labels:Object.keys(cityMap),datasets:[{data:Object.values(cityMap),backgroundColor:['#3b82f6','#ef4444','#10b981','#f59e0b','#8b5cf6']}]}});
         }
 
         async function exportToPDF() {
+            try {
+                await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js');
+                await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js');
+            } catch(e) { showToast('❌ PDF 模組載入失敗：' + (e.message || e)); return; }
             const element = document.getElementById('pdf-export-area');
             try {
                 const canvas = await html2canvas(element, { scale: 2, backgroundColor: '#ffffff' });
@@ -489,6 +607,7 @@
             updateChartsWithFilter();
         }
 
+        initAdminAuth();
         init();
     </script>
 </body>
