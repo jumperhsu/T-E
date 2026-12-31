@@ -28,7 +28,7 @@
         </div>
     </nav>
     <div id="adminVerifyBar" style="display:none;background:#fffbeb;border-bottom:1px solid #fde68a;padding:10px 16px;font-size:14px;color:#92400e;flex-wrap:wrap;align-items:center;justify-content:center;gap:10px;text-align:center">
-        <span>🔐 您以管理者 Email 登入，管理者權限需先通過 Google 檢核（僅限 jumper.hsu@gmail.com）。未檢核前以一般成員身分檢視。</span>
+        <span id="adminVerifyText">🔐 您以管理者 Email 登入，管理者權限需先通過 Google 檢核（僅限 jumper.hsu@gmail.com）。未檢核前以一般成員身分檢視。</span>
         <button id="adminVerifyBtn" style="background:#2563eb;color:#fff;border:none;padding:8px 18px;border-radius:8px;font-weight:700;font-size:14px;cursor:pointer;flex:0 0 auto;min-height:40px;box-shadow:0 2px 6px rgba(37,99,235,.35)">🔐 Google 檢核</button>
     </div>
     <main class="container mx-auto px-4 py-6 max-w-7xl" id="pdf-export-area">
@@ -109,8 +109,9 @@
         firebase.initializeApp(firebaseConfig);
         const db = firebase.database();
         const auth = (typeof firebase.auth === 'function') ? firebase.auth() : null;
-        let adminVerified = false; // 管理者必須通過 Google 檢核且 email 符合才為 true
-        let appData = { ledgers: [], expenses: [] };
+        let adminVerified = false; // 最高權限必須通過 Google 檢核且 email 符合才為 true
+        let verifiedEmail = null;
+        let appData = { ledgers: [], expenses: [], authorizedManagers: [] };
         let currentLedgerId = null, currentUser = null, charts = {};
 
         // 強化升級函數：確保舊資料能轉換為標準結構（補齊 category.main / location.city 等物件）
@@ -237,7 +238,8 @@
                     const remote = snap.val();
                     appData = {
                         ledgers: normalizeLedgers(remote.ledgers),
-                        expenses: normalizeExpenses(remote.expenses).map(upgradeOldExpense)
+                        expenses: normalizeExpenses(remote.expenses).map(upgradeOldExpense),
+                        authorizedManagers: toArray(remote.authorizedManagers).filter(x => typeof x === 'string')
                     };
                     checkPermissionAndRender();
                 } else showAuthError();
@@ -264,18 +266,23 @@
         function checkPermissionAndRender() {
             const ledger = appData.ledgers?.find(l => sameLedgerId(l.id, currentLedgerId));
             if(!ledger) { showAuthError(); return; }
-            // 管理者：Email 符合且通過 Google 檢核才算；成員以姓名 / Email / 手機號登入照舊可檢視
+            // 最高權限：Email 符合且 Google 檢核通過；授權管理者/帳冊 owner 需 Google 驗證 email 相符；成員照舊
             const claimsAdmin = identifiersMatch(currentUser.email, APP_ADMIN_EMAIL);
             const isAdmin = claimsAdmin && adminVerified;
-            const isMember = isAdmin || (ledger.members || []).some(m =>
-                (m.name && currentUser.name && m.name === currentUser.name) ||
+            const isVerified = !!(verifiedEmail && identifiersMatch(verifiedEmail, currentUser.email));
+            const isAuthorized = isVerified && (appData.authorizedManagers || []).some(e => identifiersMatch(e, currentUser.email));
+            const isOwner = !!(ledger.ownerEmail && identifiersMatch(ledger.ownerEmail, currentUser.email) && isVerified);
+            const claimsPrivileged = claimsAdmin ||
+                (appData.authorizedManagers || []).some(e => identifiersMatch(e, currentUser.email)) ||
+                !!(ledger.ownerEmail && identifiersMatch(ledger.ownerEmail, currentUser.email));
+            // 只認登記的 Email / 手機號識別碼；名稱可冒用，不作為授權依據
+            const isMember = isAdmin || isOwner || (ledger.members || []).some(m =>
                 identifiersMatch(m.email, currentUser.email) ||
                 identifiersMatch(m.phone, currentUser.email));
-            updateAdminVerifyBar(claimsAdmin);
+            updateAdminVerifyBar(claimsPrivileged && !isVerified && !isAdmin);
             if(!isMember) {
-                if (claimsAdmin && !adminVerified) {
-                    // 冒用管理者 Email 但非成員：不給檢視，先完成 Google 檢核
-                    document.getElementById('queryResults').innerHTML = '<div class="bg-white rounded-xl p-8 text-center text-slate-600">管理者身分需先通過上方 Google 檢核，檢核通過後自動載入。</div>';
+                if (claimsPrivileged && !isVerified) {
+                    document.getElementById('queryResults').innerHTML = '<div class="bg-white rounded-xl p-8 text-center text-slate-600">🔐 管理身分需先通過上方 Google 驗證，驗證通過後自動載入。</div>';
                     return;
                 }
                 showAuthError(); return;
@@ -285,11 +292,19 @@
             setupEvents(ledger);
         }
 
-        function showAuthError() { document.body.innerHTML = '<div class="container mx-auto p-8 text-center">無權限</div>'; }
+        function showAuthError() {
+            document.body.innerHTML = '<div class="container mx-auto p-8 text-center" style="max-width:560px">'
+                + '<div style="font-size:40px;margin-bottom:12px">🔒</div>'
+                + '<h2 style="font-weight:700;font-size:20px;margin-bottom:12px">目前帳號沒有可存取的帳冊</h2>'
+                + '<p style="color:#475569;line-height:1.8">您登入的 Email／手機號碼尚未被登記在這本帳冊的成員資料中，所以暫時無法檢視。<br>請確認登入的 Email 或手機號碼與成員登記的一致；若需要加入帳冊，請聯繫管理者授權。</p>'
+                + '<a href="index.html" style="display:inline-block;margin-top:20px;background:#2563eb;color:#fff;padding:10px 22px;border-radius:10px;font-weight:700;text-decoration:none">返回主程式切換使用者</a></div>';
+        }
         function showToast(msg) { const t=document.getElementById('toast'); t.innerText=msg; t.classList.remove('hidden'); setTimeout(()=>t.classList.add('hidden'),2500); }
-        function updateAdminVerifyBar(claimsAdmin) {
+        function updateAdminVerifyBar(show) {
             const bar = document.getElementById('adminVerifyBar');
-            if (bar) bar.style.display = (claimsAdmin && !adminVerified) ? 'flex' : 'none';
+            const text = document.getElementById('adminVerifyText');
+            if (text) text.innerText = '🔐 管理身分（最高權限／授權管理者／帳冊建立者）需先通過 Google 驗證，確認登入 Email 相符。未驗證前以一般成員身分檢視。';
+            if (bar) bar.style.display = show ? 'flex' : 'none';
         }
         async function verifyAdminWithGoogle() {
             if (!auth) { showToast('❌ 登入模組載入失敗，無法檢核管理者'); return; }
@@ -298,10 +313,13 @@
             try {
                 const result = await auth.signInWithPopup(provider);
                 const email = result && result.user && result.user.email;
-                if (identifiersMatch(email, APP_ADMIN_EMAIL)) { adminVerified = true; showToast('✅ 管理者檢核通過'); }
-                else {
-                    adminVerified = false;
-                    showToast('❌ Google 帳號不是管理者 Email，未給予管理權限；可以一般成員身分繼續檢視');
+                if (email && currentUser && identifiersMatch(email, currentUser.email)) {
+                    verifiedEmail = email.toLowerCase();
+                    adminVerified = identifiersMatch(email, APP_ADMIN_EMAIL);
+                    showToast(adminVerified ? '✅ 最高權限管理者檢核通過' : '✅ Google 驗證通過');
+                } else {
+                    verifiedEmail = null; adminVerified = false;
+                    showToast('❌ Google 帳號與目前登入的 Email 不符，未給予管理權限；請重新驗證並選擇正確帳號');
                     try { await auth.signOut(); } catch(e) {}
                 }
             } catch(e) {
@@ -310,7 +328,6 @@
                 } else if (e && e.code === 'auth/popup-closed-by-user') showToast('已取消 Google 檢核');
                 else showToast('❌ Google 檢核失敗：' + ((e && e.message) || e));
             }
-            updateAdminVerifyBar(identifiersMatch(currentUser && currentUser.email, APP_ADMIN_EMAIL));
             checkPermissionAndRender();
         }
         function initAdminAuth() {
@@ -319,9 +336,8 @@
             if (!auth) return;
             auth.getRedirectResult().catch(e => { if (e) showToast('❌ Google 檢核失敗：' + (e.message || e)); });
             auth.onAuthStateChanged((fbUser) => {
-                const ok = !!(fbUser && identifiersMatch(fbUser.email, APP_ADMIN_EMAIL));
-                if (fbUser && !ok) { adminVerified = false; showToast('❌ Google 帳號不是管理者 Email，未給予管理權限'); auth.signOut().catch(()=>{}); }
-                else adminVerified = ok;
+                verifiedEmail = fbUser && fbUser.email ? fbUser.email.toLowerCase() : null;
+                adminVerified = !!(fbUser && identifiersMatch(fbUser.email, APP_ADMIN_EMAIL));
                 if (appData.ledgers && appData.ledgers.length) checkPermissionAndRender();
             });
         }
